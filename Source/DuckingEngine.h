@@ -83,7 +83,9 @@ public:
         const int x1 = std::min(255, x0 + 1);
         const float xFrac = xPos - static_cast<float>(x0);
 
-        const auto at = [&table](int p, int i) noexcept {
+        // table は static 変数のため、ラムダにキャプチャせず直接参照する。
+        // [&table] と書くと MSVC が C3495 エラーになる。
+        const auto at = [](int p, int i) noexcept {
             return table[static_cast<size_t>(p) * 256 + static_cast<size_t>(i)];
         };
         const float v00 = at(p0, x0), v01 = at(p0, x1);
