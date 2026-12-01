@@ -30,8 +30,10 @@ jobs:
           cmake -B build -A x64
           -DCMAKE_BUILD_TYPE=Release
 
-      - name: Build VST3
-        run: cmake --build build --config Release --target SD-Duck_VST3
+      # テスト実行ファイルも含めてすべてビルドする。--target SD-Duck_VST3
+      # だけだとテストがビルドされず、ctest が Not Run で失敗する。
+      - name: Build VST3 and Tests
+        run: cmake --build build --config Release
 
       - name: Run Tests
         run: ctest --test-dir build -C Release --output-on-failure
