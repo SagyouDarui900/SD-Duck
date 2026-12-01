@@ -2,8 +2,13 @@ name: Build SD-Duck VST3
 
 on:
   push:
+    branches:
+      - master
     tags:
       - 'v*'
+  pull_request:
+    branches:
+      - master
   workflow_dispatch:
 
 permissions:
@@ -27,6 +32,9 @@ jobs:
 
       - name: Build VST3
         run: cmake --build build --config Release --target SD-Duck_VST3
+
+      - name: Run Tests
+        run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Prepare Artifact
         shell: pwsh

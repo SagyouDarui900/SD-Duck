@@ -62,12 +62,11 @@ void HorizontalBarSlider::setEnabledState(bool shouldBeEnabled)
 
 void HorizontalBarSlider::parameterValueChanged(int, float)
 {
-    juce::Component::SafePointer<HorizontalBarSlider> safeThis(this);
-    juce::MessageManager::callAsync([safeThis]()
-    {
-        if (safeThis != nullptr)
-            safeThis->repaint();
-    });
+    // オーディオスレッドで走ることがあるため、ここでは atomic フラグを立てるだけにし、
+    // 実際の repaint はエディタのタイマー（メッセージスレッド）が行う。
+    // MessageManager::callAsync はメッセージ確保を伴い、オーディオスレッドで
+    // 呼ぶとリアルタイム安全ではない。
+    repaintRequested.store(true, std::memory_order_release);
 }
 
 juce::String HorizontalBarSlider::getFormattedValue() const
@@ -315,17 +314,24 @@ void VisualizerComponent::rebuildBackgroundCache()
     if (w <= 0 || h <= 0)
         return;
 
-    backgroundCache = juce::Image(juce::Image::RGB, w, h, true);
+    // 物理解像度で描画する（SD-Tune と同じ方法）。論理サイズで作ると、
+    // ホストの表示倍率が 125% の場合にグリッド線とラベルが拡大されてぼやける。
+    const float scale = juce::Component::getApproximateScaleFactorForComponent(this);
+    const int pw = std::max(1, static_cast<int>(std::round(static_cast<float>(w) * scale)));
+    const int ph = std::max(1, static_cast<int>(std::round(static_cast<float>(h) * scale)));
+
+    backgroundCache = juce::Image(juce::Image::RGB, pw, ph, true);
     juce::Graphics g(backgroundCache);
+    g.addTransform(juce::AffineTransform::scale(scale));
 
     g.setColour(theme.bgCanvas());
     g.fillRect(0, 0, w, h);
 
     const float dbLevels[] = { 0.0f, -6.0f, -12.0f, -24.0f };
     if (lookAndFeel != nullptr)
-        g.setFont(lookAndFeel->getNumericFontOptions(10.0f));
+        g.setFont(lookAndFeel->getNumericFontOptions(11.5f));
     else
-        g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
+        g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
 
     for (float db : dbLevels)
     {
@@ -339,7 +345,7 @@ void VisualizerComponent::rebuildBackgroundCache()
         juce::String text = juce::String(static_cast<int>(db)) + "dB";
         // -24dB は左下の comboTimebase (幅110px, x=8) と重ならないよう x=122 に配置
         const int textX = (db <= -23.0f) ? 122 : 6;
-        g.drawText(text, textX, std::max(0, y - 13), 42, 12, juce::Justification::bottomLeft);
+        g.drawText(text, textX, std::max(0, y - 14), 42, 14, juce::Justification::bottomLeft);
     }
 
     g.setColour(theme.gridLine());
@@ -450,7 +456,7 @@ void VisualizerComponent::paint(juce::Graphics& g)
         return;
 
     if (backgroundCache.isValid())
-        g.drawImageAt(backgroundCache, 0, 0);
+        g.drawImage(backgroundCache, getLocalBounds().toFloat());
 
     // タイムベースに応じた表示パケット数の算出
     const double sr = processor.getSampleRate();
@@ -498,13 +504,13 @@ void VisualizerComponent::paint(juce::Graphics& g)
         }
     }
 
-    // 1. 残存波形（Post波形）の塗りつぶし（subDecor、不透明）
+    // 1. 残存波形（Post波形）の塗りつぶし（postFill、不透明。グリッド線の subDecor と区別できる色）
     if (pointsToShow > 1)
     {
         postPath.lineTo(coordsCache[pointsToShow - 1].x, static_cast<float>(h));
         postPath.closeSubPath();
 
-        g.setColour(theme.palette.subDecor);
+        g.setColour(theme.wavePostFill());
         g.fillPath(postPath);
     }
 
@@ -856,6 +862,24 @@ void SDDuckAudioProcessorEditor::timerCallback()
 {
     visualizer.updateFromFifo();
 
+    // HorizontalBarSlider からの再描画要求（オーディオスレッドで立てられたもの）を
+    // メッセージスレッドで処理する
+    auto repaintIfRequested = [](HorizontalBarSlider* s)
+    {
+        if (s != nullptr && s->takeRepaintRequest())
+            s->repaint();
+    };
+    repaintIfRequested(sliderDepth.get());
+    repaintIfRequested(sliderAttack.get());
+    repaintIfRequested(sliderHold.get());
+    repaintIfRequested(sliderRelease.get());
+    repaintIfRequested(sliderCurve.get());
+    repaintIfRequested(sliderMix.get());
+    repaintIfRequested(sliderThreshOrVel.get());
+    repaintIfRequested(sliderScHpf.get());
+    repaintIfRequested(sliderScLpf.get());
+    repaintIfRequested(sliderSplitFreq.get());
+
     auto& apvts = audioProcessor.getAPVTS();
 
     // APVTS と GUI コントロールの同期 (DAW オートメーション・プリセット切替対応)
@@ -943,27 +967,34 @@ void SDDuckAudioProcessorEditor::resized()
     const int visualizerHeight = h - topBarHeight - controlPanelHeight;
 
     // --- Top Bar (28px) ---
-    // 左: モード切替タブ (SYNC / AUDIO / MIDI)
+    // 左: モード切替タブ (SYNC / AUDIO / MIDI) 計 165 px
     constexpr int btnWidth = 55;
     btnModeSync.setBounds(0, 0, btnWidth, topBarHeight);
     btnModeAudio.setBounds(btnWidth, 0, btnWidth, topBarHeight);
     btnModeMidi.setBounds(btnWidth * 2, 0, btnWidth, topBarHeight);
 
-    // 中央: モード別設定 (Rate / Detect / Note)
-    const int centerWidth = 140;
-    const int centerX = (w - centerWidth) / 2;
+    // 中央: モード別設定 (Rate / Detect / Note)。左のタブの直後に置く。
+    // 中央配置にすると SC ステータス表示と重なった（680 px で 15 px、620 px で 45 px）。
+    constexpr int centerWidth = 140;
+    constexpr int centerX = btnWidth * 3 + 5; // 170
     comboSyncRate.setBounds(centerX, 2, centerWidth, topBarHeight - 4);
     comboScDetect.setBounds(centerX, 2, centerWidth, topBarHeight - 4);
     comboMidiNote.setBounds(centerX, 2, centerWidth, topBarHeight - 4);
 
-    // 右: SC Status & SC MON & THEME (右端から ORG/CYN, LIGHT/DARK, MON の順)
+    // 右: SC Status & SC MON & THEME (右端から ORG/CYN, LIGHT/DARK, MON の順) 計 145 px
     constexpr int colorBtnWidth = 50;
     constexpr int themeBtnWidth = 50;
     constexpr int monBtnWidth = 45;
+    const int rightButtonsX = w - colorBtnWidth - themeBtnWidth - monBtnWidth;
     btnColorTheme.setBounds(w - colorBtnWidth, 0, colorBtnWidth, topBarHeight);
     btnThemeToggle.setBounds(w - colorBtnWidth - themeBtnWidth, 0, themeBtnWidth, topBarHeight);
-    btnScListen.setBounds(w - colorBtnWidth - themeBtnWidth - monBtnWidth, 0, monBtnWidth, topBarHeight);
-    lblScStatus.setBounds(w - colorBtnWidth - themeBtnWidth - monBtnWidth - 140, 0, 135, topBarHeight);
+    btnScListen.setBounds(rightButtonsX, 0, monBtnWidth, topBarHeight);
+    // SC ステータス表示: 中央コンボと右ボタン群の間の空きをすべて使う。
+    // 680 px では幅 215 px、620 px では幅 155 px になる。
+    // 最長の表示「SC: ACTIVE (-60.0dB)」は 11 px フォントで約 109 px のため、
+    // 620 px でも収まる。
+    const int scStatusX = centerX + centerWidth + 5;
+    lblScStatus.setBounds(scStatusX, 0, rightButtonsX - scStatusX - 5, topBarHeight);
 
     // --- Visualizer ---
     visualizer.setBounds(0, topBarHeight, w, visualizerHeight);

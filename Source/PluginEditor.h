@@ -3,15 +3,18 @@
 #include "PluginProcessor.h"
 #include "ui/RetroLookAndFeel.h"
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <atomic>
 #include <vector>
 
 // SD-Verb と共通のパレットを使うテーマ色。旧 ThemeColors のメソッド名を残し、
 // 返値は sdduck::ColorPalette への対応表で決める。
 //   bgMain / bgPanel / bgCanvas / bgControl -> baseBg
-//   bgHover / borderLight / gridLine / textDisabled -> subDecor
+//   bgHover / borderLight / gridLine -> subDecor
 //   borderDark / textPrimary / textSecondary / gridLabel / wavePost -> textMain
 //   borderFocus / accent / barFill / grLow -> mainAccent
-//   grMid -> 固定 0xFFD99B26、grHigh -> 固定 0xFFD9483B（Verb パレット外の固定色）
+//   textDisabled -> textDisabled（専用色、白背景でも読めるコントラスト）
+//   wavePostFill -> postFill（グリッド線の subDecor と区別できる色）
+//   grMid / grHigh -> パレットの grMid / grHigh（テーマごとに選んだ色）
 //   statusWarn -> ライト 0xFFC03222 / ダーク 0xFFC94A38
 struct ThemeColors
 {
@@ -38,14 +41,15 @@ struct ThemeColors
     juce::Colour gridLine() const     { return palette.subDecor; }
     juce::Colour textPrimary() const  { return palette.textMain; }
     juce::Colour textSecondary() const{ return palette.textMain; }
-    juce::Colour textDisabled() const { return palette.subDecor; }
+    juce::Colour textDisabled() const { return palette.textDisabled; }
     juce::Colour gridLabel() const    { return palette.textMain; }
     juce::Colour accent() const       { return palette.mainAccent; }
     juce::Colour barFill() const      { return palette.mainAccent; }
     juce::Colour wavePost() const     { return palette.textMain; }
+    juce::Colour wavePostFill() const { return palette.postFill; }
     juce::Colour grLow() const        { return palette.mainAccent; }
-    juce::Colour grMid() const        { return juce::Colour(0xFFD99B26); }
-    juce::Colour grHigh() const       { return juce::Colour(0xFFD9483B); }
+    juce::Colour grMid() const        { return palette.grMid; }
+    juce::Colour grHigh() const       { return palette.grHigh; }
     juce::Colour statusWarn() const   { return isLight() ? juce::Colour(0xFFC03222) : juce::Colour(0xFFC94A38); }
 };
 
@@ -74,6 +78,12 @@ public:
     void updateParameter(juce::RangedAudioParameter* newParam);
     void setTheme(const ThemeColors& newTheme) { theme = newTheme; repaint(); }
 
+    // オーディオスレッドからの再描画要求を取り出す。要求があれば true を返し、
+    // フラグを消す。エディタのタイマーが呼び、メッセージスレッドで repaint する。
+    // parameterValueChanged はオーディオスレッドで走ることがあるため、
+    // MessageManager::callAsync（メッセージ確保あり）は使わない。
+    bool takeRepaintRequest() noexcept { return repaintRequested.exchange(false, std::memory_order_acq_rel); }
+
 private:
     void parameterValueChanged(int parameterIndex, float newValue) override;
     void parameterGestureChanged(int parameterIndex, bool gestureIsStarting) override {}
@@ -93,6 +103,9 @@ private:
     ThemeColors theme;
     const sdduck::RetroLookAndFeel* lookAndFeel = nullptr;
     std::unique_ptr<juce::TextEditor> inlineEditor;
+
+    // parameterValueChanged（オーディオスレッドで走ることがある）からの再描画要求
+    std::atomic<bool> repaintRequested { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(HorizontalBarSlider)
 };

@@ -206,6 +206,18 @@ void SDDuckAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     if (numSamples == 0 || buffer.getNumChannels() < 2)
         return;
 
+    // 非有限値の入力ガード: NaN / inf が入るとエンベロープフォロワーが NaN になり、
+    // 比較がすべて偽になるためリセットされるまで回復しない。入力を 0 に置き換える。
+    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+    {
+        auto* data = buffer.getWritePointer(ch);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            if (!std::isfinite(data[i]))
+                data[i] = 0.0f;
+        }
+    }
+
     // パラメータ取得
     const auto mode = static_cast<DuckingEngine::TriggerMode>(static_cast<int>(*apvts.getRawParameterValue(paramMode)));
     const int syncRateIdx = static_cast<int>(*apvts.getRawParameterValue(paramSyncRate));
@@ -251,8 +263,13 @@ void SDDuckAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     const float releaseSec = std::max(0.001f, releaseMs * 0.001f);
     const float thresholdLinear = std::pow(10.0f, thresholdDb / 20.0f);
     const float hysteresisLinear = std::pow(10.0f, (thresholdDb - 3.0f) / 20.0f);
-    const float attCoeff = std::exp(-samplePeriod / std::max(0.0001f, attackSec * 0.33f));
-    const float relCoeff = std::exp(-samplePeriod / std::max(0.001f, releaseSec * 0.33f));
+    // Follow モードのエンベロープフォロワーの時定数は、Attack / Release パラメータ値の
+    // 0.33 倍とする（tau = 0.33 * attackSec / releaseSec）。0.33 という係数の
+    // 選定理由は記録されていないため、ここでは時定数の定義として記す。
+    // フル Depth に到達するしきい値超過量は 6 dB（DuckingEngine.h の kFullDepthOverDb）。
+    constexpr float kFollowerTauFactor = 0.33f;
+    const float attCoeff = std::exp(-samplePeriod / std::max(0.0001f, attackSec * kFollowerTauFactor));
+    const float relCoeff = std::exp(-samplePeriod / std::max(0.001f, releaseSec * kFollowerTauFactor));
     const double ppqAdvancePerSample = (sr > 0.0) ? ((bpm / 60.0) / sr) : 0.0;
 
     // サイドチェイン入力の準備 (ch 2, 3)
@@ -326,7 +343,8 @@ void SDDuckAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     dryBuffer.copyFrom(0, 0, buffer, 0, 0, numSamples);
     dryBuffer.copyFrom(1, 0, buffer, 1, 0, numSamples);
 
-    // Split-Band 準備
+    // Split-Band 準備（OFF -> ON の切り替え時はフィルタの状態をリセットする）
+    crossoverFilter.setEnabled(splitEnabled);
     if (splitEnabled)
     {
         crossoverFilter.setFrequency(splitFreq);

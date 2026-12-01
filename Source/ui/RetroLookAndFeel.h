@@ -25,6 +25,13 @@ struct ColorPalette
     juce::Colour textMain;
     juce::Colour textInverted;
     juce::Colour headerBandBg;
+    // 無効文字色（背景に対して読めるコントラストを確保した専用色）
+    juce::Colour textDisabled;
+    // ビジュアライザの残存波形（Post）の塗り（グリッド線の subDecor と区別できる色）
+    juce::Colour postFill;
+    // ゲインリダクションの中・高色（テーマごとに選んだ色）
+    juce::Colour grMid;
+    juce::Colour grHigh;
 };
 
 inline ColorPalette getPalette(ThemeId id) noexcept
@@ -39,7 +46,11 @@ inline ColorPalette getPalette(ThemeId id) noexcept
                 juce::Colour(0xFFFFCC80), // subDecor (opaque light orange)
                 juce::Colour(0xFF3B2E25), // textMain (dark brown)
                 juce::Colour(0xFFFFFFFF), // textInverted (pure white)
-                juce::Colour(0xFF3B2E25)  // headerBandBg (dark brown)
+                juce::Colour(0xFF3B2E25), // headerBandBg (dark brown)
+                juce::Colour(0xFF7A6A5E), // textDisabled (warm gray-brown, 5.2:1 on white)
+                juce::Colour(0xFFEF6C00), // postFill (deep orange)
+                juce::Colour(0xFFD99B26), // grMid (amber)
+                juce::Colour(0xFFD9483B)  // grHigh (crimson red)
             };
         case ThemeId::DarkOrange:
             return {
@@ -49,7 +60,11 @@ inline ColorPalette getPalette(ThemeId id) noexcept
                 juce::Colour(0xFF663D00), // subDecor (opaque dark amber)
                 juce::Colour(0xFFF2F3F5), // textMain (off-white)
                 juce::Colour(0xFFFFFFFF), // textInverted
-                juce::Colour(0xFFCC6E00)  // headerBandBg (solid dark orange for white text)
+                juce::Colour(0xFFCC6E00), // headerBandBg (solid dark orange for white text)
+                juce::Colour(0xFFA8845A), // textDisabled (light amber-brown, 4.8:1 on dark bg)
+                juce::Colour(0xFFA66E00), // postFill (mid amber)
+                juce::Colour(0xFFD99B26), // grMid (amber)
+                juce::Colour(0xFFD9483B)  // grHigh (crimson red)
             };
         case ThemeId::LightCyan:
             return {
@@ -59,7 +74,11 @@ inline ColorPalette getPalette(ThemeId id) noexcept
                 juce::Colour(0xFF80D8FF),
                 juce::Colour(0xFF1E2A32),
                 juce::Colour(0xFFFFFFFF),
-                juce::Colour(0xFF1E2A32)
+                juce::Colour(0xFF1E2A32),
+                juce::Colour(0xFF54707F), // textDisabled (slate blue-gray, 5.3:1 on white)
+                juce::Colour(0xFF0288D1), // postFill (mid blue)
+                juce::Colour(0xFFD9B91F), // grMid (yellow-amber)
+                juce::Colour(0xFFE04838)  // grHigh (orange-red)
             };
         case ThemeId::DarkCyan:
             return {
@@ -69,7 +88,11 @@ inline ColorPalette getPalette(ThemeId id) noexcept
                 juce::Colour(0xFF004C6B),
                 juce::Colour(0xFFEDF2F7),
                 juce::Colour(0xFFFFFFFF),
-                juce::Colour(0xFF0077A8)
+                juce::Colour(0xFF0077A8),
+                juce::Colour(0xFF7E9AA8), // textDisabled (light slate, 5.5:1 on dark bg)
+                juce::Colour(0xFF0088BD), // postFill (mid blue)
+                juce::Colour(0xFFD9B91F), // grMid (yellow-amber)
+                juce::Colour(0xFFE04838)  // grHigh (orange-red)
             };
         default:
             return getPalette(ThemeId::LightOrange);
@@ -227,7 +250,8 @@ public:
         {
             g.setColour(shouldDrawButtonAsDown ? palette.mainAccent.darker(0.15f) : palette.mainAccent);
             g.fillRoundedRectangle(bounds, corner);
-            g.setColour(palette.mainAccent);
+            // 枠線は塗りより暗くし、塗りと同化しないようにする（SD-Verb と同じ修正）
+            g.setColour(palette.mainAccent.darker(0.35f));
             g.drawRoundedRectangle(bounds, corner, 1.5f);
         }
         else

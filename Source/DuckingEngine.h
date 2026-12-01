@@ -1,9 +1,10 @@
 #pragma once
 
 #include <juce_audio_basics/juce_audio_basics.h>
-#include <juce_dsp/juce_dsp.h>
+#include <array>
 #include <cmath>
 #include <algorithm>
+#include "BiquadFilter.h"
 
 class DuckingEngine
 {
@@ -23,7 +24,7 @@ public:
 
     DuckingEngine() = default;
 
-    void prepare(double sampleRate, int samplesPerBlock)
+    void prepare(double sampleRate, int /*samplesPerBlock*/)
     {
         currentSampleRate = sampleRate;
         samplePeriod = static_cast<float>(1.0 / (currentSampleRate > 0.0 ? currentSampleRate : 44100.0));
@@ -32,21 +33,15 @@ public:
         constexpr float tau = 0.001f; // 1.0 ms
         smoothAlpha = std::exp(-samplePeriod / tau);
 
-        juce::dsp::ProcessSpec spec;
-        spec.sampleRate = sampleRate;
-        spec.maximumBlockSize = static_cast<juce::uint32>(samplesPerBlock);
-        spec.numChannels = 2;
-
-        scHpf.prepare(spec);
-        scLpf.prepare(spec);
-
         reset();
     }
 
     void reset()
     {
-        scHpf.reset();
-        scLpf.reset();
+        for (auto& f : scHpf)
+            f.reset();
+        for (auto& f : scLpf)
+            f.reset();
         currentGain = 1.0f;
         targetGain = 1.0f;
         triggerStartGain = 1.0f;
@@ -56,6 +51,46 @@ public:
         activeDepth = 0.8f;
         lastHpf = -1.0f;
         lastLpf = -1.0f;
+    }
+
+    // applyCurve の std::pow 置き換え用ルックアップテーブル。
+    // power in [1, 4] を 64 段階、x in [0, 1] を 256 段階で量子化し、
+    // 双線形補間する。std::pow との誤差は 1e-4 程度（DuckingEngineTest で確認）。
+    // テーブルは初回呼び出し時に 1 回だけ構築される（magic static）。
+    static float curveLut(float x, float power) noexcept
+    {
+        static const std::array<float, 64 * 256> table = [] {
+            std::array<float, 64 * 256> t {};
+            for (int p = 0; p < 64; ++p)
+            {
+                const float pw = 1.0f + 3.0f * (static_cast<float>(p) / 63.0f);
+                for (int i = 0; i < 256; ++i)
+                {
+                    const float xv = static_cast<float>(i) / 255.0f;
+                    t[static_cast<size_t>(p) * 256 + static_cast<size_t>(i)] = std::pow(xv, pw);
+                }
+            }
+            return t;
+        }();
+
+        const float pPos = (power - 1.0f) / 3.0f * 63.0f;
+        const int p0 = static_cast<int>(pPos);
+        const int p1 = std::min(63, p0 + 1);
+        const float pFrac = pPos - static_cast<float>(p0);
+
+        const float xPos = x * 255.0f;
+        const int x0 = static_cast<int>(xPos);
+        const int x1 = std::min(255, x0 + 1);
+        const float xFrac = xPos - static_cast<float>(x0);
+
+        const auto at = [&table](int p, int i) noexcept {
+            return table[static_cast<size_t>(p) * 256 + static_cast<size_t>(i)];
+        };
+        const float v00 = at(p0, x0), v01 = at(p0, x1);
+        const float v10 = at(p1, x0), v11 = at(p1, x1);
+        const float v0 = v00 + (v01 - v00) * xFrac;
+        const float v1 = v10 + (v11 - v10) * xFrac;
+        return v0 + (v1 - v0) * pFrac;
     }
 
     static float applyCurve(float x, float curve) noexcept
@@ -68,17 +103,19 @@ public:
         {
             // 指数カーブ: 最初ゆっくり、最後に急復帰
             const float power = 1.0f + 3.0f * curve;
-            return std::pow(x, power);
+            return curveLut(x, power);
         }
         else
         {
             // 対数カーブ: 最初急激、後半なだらか
             const float power = 1.0f + 3.0f * (-curve);
-            return 1.0f - std::pow(1.0f - x, power);
+            return 1.0f - curveLut(1.0f - x, power);
         }
     }
 
-    // SC HPF / LPF フィルタ係数更新 (キャッシュによる毎ブロックのヒープ確保排除)
+    // SC HPF / LPF フィルタ係数更新。BiquadFilter は係数を plain float で
+    // 計算するため、JUCE の IIR::Coefficients::makeHighPass / makeLowPass の
+    // ようなオーディオスレッドでのヒープ確保は起きない。変化したときだけ更新する。
     void updateSidechainFilters(float hpfHz, float lpfHz)
     {
         if (currentSampleRate <= 0.0)
@@ -88,27 +125,30 @@ public:
         // 帯域逆転防止: effective_lpf = max(sc_lpf, sc_hpf + 10.0 Hz)
         const float safeLpf = juce::jlimit(safeHpf + 10.0f, 20000.0f, std::max(lpfHz, safeHpf + 10.0f));
 
-        constexpr float qVal = 0.70710678f;
         if (std::abs(safeHpf - lastHpf) > 0.1f)
         {
             lastHpf = safeHpf;
-            *scHpf.state = *juce::dsp::IIR::Coefficients<float>::makeHighPass(currentSampleRate, safeHpf, qVal);
+            for (auto& f : scHpf)
+                f.setHighPass(currentSampleRate, safeHpf);
         }
         if (std::abs(safeLpf - lastLpf) > 0.1f)
         {
             lastLpf = safeLpf;
-            *scLpf.state = *juce::dsp::IIR::Coefficients<float>::makeLowPass(currentSampleRate, safeLpf, qVal);
+            for (auto& f : scLpf)
+                f.setLowPass(currentSampleRate, safeLpf);
         }
     }
 
-    // サイドチェイン入力のフィルタリング
+    // サイドチェイン入力のフィルタリング（HPF -> LPF、チャンネルごと）
     void filterSidechainBuffer(juce::AudioBuffer<float>& scBuffer, int numSamples)
     {
-        juce::dsp::AudioBlock<float> block(scBuffer);
-        auto subBlock = block.getSubBlock(0, static_cast<size_t>(numSamples));
-        juce::dsp::ProcessContextReplacing<float> context(subBlock);
-        scHpf.process(context);
-        scLpf.process(context);
+        const int numChannels = std::min(2, scBuffer.getNumChannels());
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            auto* data = scBuffer.getWritePointer(ch);
+            for (int i = 0; i < numSamples; ++i)
+                data[i] = scLpf[static_cast<size_t>(ch)].process(scHpf[static_cast<size_t>(ch)].process(data[i]));
+        }
     }
 
     // ワンショットのトリガー開始 (現在ゲインを記録して音量跳ね上がりを防止)
@@ -160,7 +200,13 @@ public:
                 const double t = phase * cycleDurationSec;
 
                 activeDepth = depth;
-                targetGain = evaluateEnvelope(static_cast<float>(t), attackSec, holdSec, releaseSec, curve, activeDepth, 1.0f);
+                // リリースを周期内に収める: Attack + Hold + Release が周期より長い場合、
+                // リリースを (周期 - attack - hold) に制限する。下限は 0。
+                // こうするとエンベロープが周期の終わりまでに 1.0 へ戻り、周期の始めで
+                // ゲインが跳ばない。attack + hold 自体が周期以上の場合はリリースが 0 になり、
+                // その場合の境界の跳びは 1 ms の出力平滑化でなだらかにするだけになる。
+                const float effectiveReleaseSec = std::min(releaseSec, std::max(0.0f, static_cast<float>(cycleDurationSec) - attackSec - holdSec));
+                targetGain = evaluateEnvelope(static_cast<float>(t), attackSec, holdSec, effectiveReleaseSec, curve, activeDepth, 1.0f);
             }
         }
         else if (mode == TriggerMode::Audio)
@@ -202,9 +248,15 @@ public:
                 {
                     const float envDb = (envelopeFollower > 1e-5f) ? (20.0f * std::log10(envelopeFollower)) : -100.0f;
                     const float overDb = envDb - thresholdDb;
-                    // 6dB超過でフルDepthに到達する高感度レスポンス
-                    const float rawRatio = juce::jlimit(0.0f, 1.0f, overDb / 6.0f);
-                    const float curvedRatio = applyCurve(rawRatio, -curve);
+                    // フル Depth に到達するのに必要な、しきい値を超えた量は 6 dB とする
+                    //（overDb / 6.0f を [0, 1] に制限）。6 dB という値の選定理由は
+                    // 記録されていないため、ここでは動作として定義する。
+                    constexpr float kFullDepthOverDb = 6.0f;
+                    const float rawRatio = juce::jlimit(0.0f, 1.0f, overDb / kFullDepthOverDb);
+                    // Curve の向きはエンベロープのリリースと同じにする。
+                    // リリースは applyCurve(relProgress, curve) で shaping するため、
+                    // Follow も同じ符号で shaping する。
+                    const float curvedRatio = applyCurve(rawRatio, curve);
                     targetGain = 1.0f - (depth * curvedRatio);
                 }
             }
@@ -265,6 +317,8 @@ private:
     float lastHpf = -1.0f;
     float lastLpf = -1.0f;
 
-    juce::dsp::ProcessorDuplicator<juce::dsp::IIR::Filter<float>, juce::dsp::IIR::Coefficients<float>> scHpf;
-    juce::dsp::ProcessorDuplicator<juce::dsp::IIR::Filter<float>, juce::dsp::IIR::Coefficients<float>> scLpf;
+    // SC フィルタは BiquadFilter（plain float 係数）で、オーディオスレッドでの
+    // ヒープ確保はない。チャンネルごとに 1 つずつ持つ。
+    std::array<BiquadFilter, 2> scHpf;
+    std::array<BiquadFilter, 2> scLpf;
 };
