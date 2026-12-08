@@ -1,294 +1,51 @@
 #include "PluginEditor.h"
+#include <cmath>
 #include <iomanip>
 #include <sstream>
 
+// SD-Verb-style editor: 720x560, fixed aspect ratio, 164 px left
+// sidebar with honeycomb decor, rotary knobs (RetroSlider) in three
+// sections, the Duck visualizer on top. The DSP, parameters and
+// mode-dependent behaviour are unchanged from the bar-slider editor.
+
 // ボタン / コンボボックスの描画は sdduck::RetroLookAndFeel（SD-Verb と共通）が行う。
-// SDDuckLookAndFeel は削除した。
 
-// ==============================================================================
-// HorizontalBarSlider 実装
-// ==============================================================================
-HorizontalBarSlider::HorizontalBarSlider(juce::RangedAudioParameter* parameter,
-                                         const juce::String& labelText,
-                                         const juce::String& unitSuffix,
-                                         const sdduck::RetroLookAndFeel* laf)
-    : param(parameter), label(labelText), suffix(unitSuffix), lookAndFeel(laf)
+namespace
 {
-    if (param != nullptr)
-        param->addListener(this);
-}
+constexpr int kBaseWidth  = 720;
+constexpr int kBaseHeight = 560;
+constexpr int kVisHeight  = 172;
 
-juce::FontOptions HorizontalBarSlider::getHeavyFontOptions(float height) const
+void addHexagonToPath(juce::Path& path, float cx, float cy, float radius)
 {
-    if (lookAndFeel != nullptr)
-        return lookAndFeel->getHeavyFontOptions(height);
-    return juce::FontOptions(height, juce::Font::bold);
-}
-
-juce::FontOptions HorizontalBarSlider::getNumericFontOptions(float height) const
-{
-    if (lookAndFeel != nullptr)
-        return lookAndFeel->getNumericFontOptions(height);
-    return juce::FontOptions(height, juce::Font::bold);
-}
-
-HorizontalBarSlider::~HorizontalBarSlider()
-{
-    if (param != nullptr)
-        param->removeListener(this);
-}
-
-void HorizontalBarSlider::updateParameter(juce::RangedAudioParameter* newParam)
-{
-    if (param != nullptr)
-        param->removeListener(this);
-
-    param = newParam;
-
-    if (param != nullptr)
-        param->addListener(this);
-
-    repaint();
-}
-
-void HorizontalBarSlider::setEnabledState(bool shouldBeEnabled)
-{
-    if (isEnabled != shouldBeEnabled)
+    constexpr float kDeg60 = 1.0471975511965977f; // pi / 3 (flat-top hexagon)
+    for (int i = 0; i < 6; ++i)
     {
-        isEnabled = shouldBeEnabled;
-        repaint();
-    }
-}
-
-void HorizontalBarSlider::parameterValueChanged(int, float)
-{
-    // オーディオスレッドで走ることがあるため、ここでは atomic フラグを立てるだけにし、
-    // 実際の repaint はエディタのタイマー（メッセージスレッド）が行う。
-    // MessageManager::callAsync はメッセージ確保を伴い、オーディオスレッドで
-    // 呼ぶとリアルタイム安全ではない。
-    repaintRequested.store(true, std::memory_order_release);
-}
-
-juce::String HorizontalBarSlider::getFormattedValue() const
-{
-    if (param == nullptr)
-        return {};
-
-    const float val = param->convertFrom0to1(param->getValue());
-
-    if (suffix == "dB")
-    {
-        std::ostringstream ss;
-        ss << std::fixed << std::setprecision(1) << (val >= 0.0f ? "+" : "") << val << " dB";
-        return juce::String(ss.str());
-    }
-    else if (suffix == "ms")
-    {
-        std::ostringstream ss;
-        if (val < 100.0f)
-            ss << std::fixed << std::setprecision(1) << val << " ms";
+        const float angle = static_cast<float>(i) * kDeg60;
+        const float px = cx + radius * std::cos(angle);
+        const float py = cy + radius * std::sin(angle);
+        if (i == 0)
+            path.startNewSubPath(px, py);
         else
-            ss << static_cast<int>(std::round(val)) << " ms";
-        return juce::String(ss.str());
+            path.lineTo(px, py);
     }
-    else if (suffix == "%")
-    {
-        std::ostringstream ss;
-        ss << std::fixed << std::setprecision(1) << val << " %";
-        return juce::String(ss.str());
-    }
-    else if (suffix == "Hz")
-    {
-        return juce::String(static_cast<int>(std::round(val))) + " Hz";
-    }
-    else if (label == "Curve")
-    {
-        std::ostringstream ss;
-        ss << std::fixed << std::setprecision(2) << (val >= 0.0f ? "+" : "") << val;
-        return juce::String(ss.str());
-    }
-
-    return param->getCurrentValueAsText() + " " + suffix;
+    path.closeSubPath();
 }
 
-void HorizontalBarSlider::paint(juce::Graphics& g)
+double parseStandardUnitValue(const juce::String& text)
 {
-    const auto bounds = getLocalBounds();
-
-    // 背景
-    g.setColour(theme.bgControl());
-    g.fillRect(bounds);
-
-    // プログレスバー塗りつぶし (有効時のみ)
-    if (isEnabled && param != nullptr)
-    {
-        const float normVal = param->getValue();
-        const int fillWidth = static_cast<int>(std::round(bounds.getWidth() * normVal));
-        if (fillWidth > 0)
-        {
-            g.setColour(theme.barFill());
-            g.fillRect(bounds.withWidth(fillWidth));
-        }
-    }
-
-    // 枠線 (通常: textMain 1px、ドラッグ中: mainAccent 1.5px)
-    if (isDragging)
-    {
-        g.setColour(theme.borderFocus());
-        g.drawRect(bounds, 1.5f);
-    }
-    else
-    {
-        g.setColour(theme.borderDark());
-        g.drawRect(bounds, 1);
-    }
-
-    // テキスト描画 (左: ラベル, 右: 数値)
-    const int pad = 8;
-    auto textArea = bounds.reduced(pad, 0);
-
-    // ラベル (Heavy 12.5px)
-    g.setFont(getHeavyFontOptions(12.5f));
-    g.setColour(isEnabled ? theme.textSecondary() : theme.textDisabled());
-    g.drawText(label, textArea, juce::Justification::centredLeft, true);
-
-    // 数値 (Numeric 12.5px: 無効時も設定値を確認できるよう薄く描画)
-    if (param != nullptr)
-    {
-        g.setFont(getNumericFontOptions(12.5f));
-        g.setColour(isEnabled ? theme.textPrimary() : theme.textDisabled());
-        g.drawText(getFormattedValue(), textArea, juce::Justification::centredRight, true);
-    }
+    return text.trim().getDoubleValue();
 }
 
-void HorizontalBarSlider::resized()
+double parseFreqUnitValue(const juce::String& text)
 {
-    if (inlineEditor != nullptr)
-        inlineEditor->setBounds(getLocalBounds().reduced(2));
+    const auto trimmed = text.trim();
+    const double val = trimmed.getDoubleValue();
+    if (trimmed.containsIgnoreCase("k"))
+        return val * 1000.0;
+    return val;
 }
-
-void HorizontalBarSlider::mouseDown(const juce::MouseEvent& e)
-{
-    if (!isEnabled || param == nullptr)
-        return;
-
-    if (e.mods.isRightButtonDown())
-    {
-        inlineEditor = std::make_unique<juce::TextEditor>();
-        inlineEditor->setBounds(getLocalBounds().reduced(2));
-        inlineEditor->setFont(getNumericFontOptions(12.0f));
-        inlineEditor->setColour(juce::TextEditor::backgroundColourId, theme.bgCanvas());
-        inlineEditor->setColour(juce::TextEditor::textColourId, theme.textPrimary());
-        inlineEditor->setColour(juce::TextEditor::outlineColourId, theme.borderFocus());
-
-        const float val = param->convertFrom0to1(param->getValue());
-        inlineEditor->setText(juce::String(val, 2), false);
-        inlineEditor->selectAll();
-
-        juce::Component::SafePointer<HorizontalBarSlider> safeThis(this);
-        auto safeDestroy = [safeThis]()
-        {
-            juce::MessageManager::callAsync([safeThis]()
-            {
-                if (safeThis != nullptr)
-                {
-                    safeThis->inlineEditor.reset();
-                    safeThis->repaint();
-                }
-            });
-        };
-
-        inlineEditor->onReturnKey = [this, safeDestroy]()
-        {
-            if (inlineEditor != nullptr)
-            {
-                const auto text = inlineEditor->getText().trim();
-                if (text.containsAnyOf("0123456789"))
-                {
-                    const float parsed = text.getFloatValue();
-                    param->beginChangeGesture();
-                    param->setValueNotifyingHost(param->convertTo0to1(parsed));
-                    param->endChangeGesture();
-                }
-            }
-            safeDestroy();
-        };
-
-        inlineEditor->onEscapeKey = safeDestroy;
-        inlineEditor->onFocusLost = safeDestroy;
-
-        addAndMakeVisible(inlineEditor.get());
-        inlineEditor->grabKeyboardFocus();
-        return;
-    }
-
-    if (e.mods.isCtrlDown())
-    {
-        param->beginChangeGesture();
-        param->setValueNotifyingHost(param->getDefaultValue());
-        param->endChangeGesture();
-        repaint();
-        return;
-    }
-
-    isDragging = true;
-    dragStartValue = param->getValue();
-    dragStartPos = e.getPosition();
-    param->beginChangeGesture();
-    repaint();
-}
-
-void HorizontalBarSlider::mouseDrag(const juce::MouseEvent& e)
-{
-    if (!isDragging || param == nullptr)
-        return;
-
-    const int deltaX = e.getPosition().x - dragStartPos.x;
-    const int deltaY = dragStartPos.y - e.getPosition().y;
-
-    // より大きく動かした軸（XまたはY）を採用し、斜め操作時の相殺を防止
-    const int effectiveDelta = (std::abs(deltaX) >= std::abs(deltaY)) ? deltaX : deltaY;
-
-    const float delta = static_cast<float>(effectiveDelta) / (e.mods.isShiftDown() ? 1500.0f : 200.0f);
-    const float newVal = juce::jlimit(0.0f, 1.0f, dragStartValue + delta);
-
-    param->setValueNotifyingHost(newVal);
-    repaint();
-}
-
-void HorizontalBarSlider::mouseUp(const juce::MouseEvent&)
-{
-    if (isDragging && param != nullptr)
-    {
-        isDragging = false;
-        param->endChangeGesture();
-        repaint();
-    }
-}
-
-void HorizontalBarSlider::mouseDoubleClick(const juce::MouseEvent&)
-{
-    if (!isEnabled || param == nullptr)
-        return;
-
-    param->beginChangeGesture();
-    param->setValueNotifyingHost(param->getDefaultValue());
-    param->endChangeGesture();
-    repaint();
-}
-
-void HorizontalBarSlider::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
-{
-    if (!isEnabled || param == nullptr)
-        return;
-
-    const float step = (wheel.isReversed ? -1.0f : 1.0f) * (wheel.deltaY > 0 ? 0.02f : -0.02f);
-    const float current = param->getValue();
-    param->beginChangeGesture();
-    param->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, current + step));
-    param->endChangeGesture();
-    repaint();
-}
+} // namespace
 
 // ==============================================================================
 // VisualizerComponent 実装
@@ -296,6 +53,7 @@ void HorizontalBarSlider::mouseWheelMove(const juce::MouseEvent&, const juce::Mo
 VisualizerComponent::VisualizerComponent(SDDuckAudioProcessor& p, const sdduck::RetroLookAndFeel& laf)
     : processor(p), lookAndFeel(&laf)
 {
+    setName("visualizer");
     history.resize(maxHistoryPoints);
     coordsCache.resize(static_cast<size_t>(maxHistoryPoints));
 }
@@ -579,6 +337,21 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
 
     auto& apvts = audioProcessor.getAPVTS();
 
+    addAndMakeVisible(visualizer);
+
+    comboTimebase.addItemList({ "View: 1 Beat", "View: 2 Beats", "View: 1 Bar", "View: 500 ms", "View: 1000 ms" }, 1);
+    comboTimebase.setSelectedId(1, juce::dontSendNotification);
+    comboTimebase.onChange = [this]()
+    {
+        visualizer.setTimebaseIndex(comboTimebase.getSelectedId() - 1);
+    };
+    addAndMakeVisible(comboTimebase);
+
+    lblMaxGr.setFont(lookAndFeel.getNumericFontOptions(11.0f));
+    lblMaxGr.setText("Max GR:  0.0 dB", juce::dontSendNotification);
+    lblMaxGr.setJustificationType(juce::Justification::centred);
+    addAndMakeVisible(lblMaxGr);
+
     auto setupModeButton = [this](juce::TextButton& btn, int modeValue)
     {
         btn.setClickingTogglesState(true);
@@ -650,7 +423,7 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
     addAndMakeVisible(comboMidiNote);
 
     lblScStatus.setFont(lookAndFeel.getNumericFontOptions(11.0f));
-    lblScStatus.setText("SC: ACTIVE", juce::dontSendNotification);
+    lblScStatus.setText("SC: READY", juce::dontSendNotification);
     addAndMakeVisible(lblScStatus);
 
     btnScListen.setClickingTogglesState(true);
@@ -665,58 +438,56 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
     };
     addAndMakeVisible(btnScListen);
 
-    // テーマ切り替えボタン (表示は切り替え先: LIGHT/DARK、ORG/CYN)
+    // テーマ切り替えボタン (表示は現在のテーマ: LIGHT/DARK、ORG/CYN)
     btnThemeToggle.onClick = [this]()
     {
-        const int id = static_cast<int>(currentTheme.themeId) ^ 1;
-        currentTheme.setThemeId(static_cast<sdduck::ThemeId>(id));
+        const auto id = static_cast<sdduck::ThemeId>(
+            (static_cast<int>(currentTheme.themeId) & 2) | (currentTheme.isLight() ? 1 : 0));
+        currentTheme.setThemeId(id);
         applyTheme();
     };
     addAndMakeVisible(btnThemeToggle);
-
     btnColorTheme.onClick = [this]()
     {
-        const int id = static_cast<int>(currentTheme.themeId) ^ 2;
-        currentTheme.setThemeId(static_cast<sdduck::ThemeId>(id));
+        const auto id = static_cast<sdduck::ThemeId>(
+            (currentTheme.isCyan() ? 0 : 2) | (static_cast<int>(currentTheme.themeId) & 1));
+        currentTheme.setThemeId(id);
         applyTheme();
     };
     addAndMakeVisible(btnColorTheme);
 
-    addAndMakeVisible(visualizer);
-
-    comboTimebase.addItemList({ "View: 1 Beat", "View: 2 Beats", "View: 1 Bar", "View: 500 ms", "View: 1000 ms" }, 1);
-    comboTimebase.setSelectedId(1, juce::dontSendNotification);
-    comboTimebase.onChange = [this]()
+    auto pctFormatter = [](double v) { return juce::String(v, 1) + " %"; };
+    auto msFormatter = [](double v)
     {
-        visualizer.setTimebaseIndex(comboTimebase.getSelectedId() - 1);
+        if (v < 100.0)
+            return juce::String(v, 1) + " ms";
+        return juce::String(static_cast<int>(std::round(v))) + " ms";
     };
-    addAndMakeVisible(comboTimebase);
+    auto dbFormatter = [](double v)
+    {
+        return juce::String(v >= 0.0 ? "+" : "") + juce::String(v, 1) + " dB";
+    };
+    auto hzFormatter = [](double v)
+    {
+        if (v >= 1000.0)
+            return juce::String(v / 1000.0, 1) + " kHz";
+        return juce::String(static_cast<int>(std::round(v))) + " Hz";
+    };
+    auto curveFormatter = [](double v)
+    {
+        return juce::String(v >= 0.0 ? "+" : "") + juce::String(v, 2);
+    };
 
-    lblMaxGr.setFont(lookAndFeel.getNumericFontOptions(11.0f));
-    lblMaxGr.setText("Max GR:  0.0 dB", juce::dontSendNotification);
-    lblMaxGr.setJustificationType(juce::Justification::centred);
-    addAndMakeVisible(lblMaxGr);
-
-    sliderDepth   = std::make_unique<HorizontalBarSlider>(apvts.getParameter(SDDuckAudioProcessor::paramDepth), "Depth", "%", &lookAndFeel);
-    sliderAttack  = std::make_unique<HorizontalBarSlider>(apvts.getParameter(SDDuckAudioProcessor::paramAttack), "Attack", "ms", &lookAndFeel);
-    sliderHold    = std::make_unique<HorizontalBarSlider>(apvts.getParameter(SDDuckAudioProcessor::paramHold), "Hold", "ms", &lookAndFeel);
-    sliderRelease = std::make_unique<HorizontalBarSlider>(apvts.getParameter(SDDuckAudioProcessor::paramRelease), "Release", "ms", &lookAndFeel);
-    sliderCurve   = std::make_unique<HorizontalBarSlider>(apvts.getParameter(SDDuckAudioProcessor::paramCurve), "Curve", "", &lookAndFeel);
-    sliderMix     = std::make_unique<HorizontalBarSlider>(apvts.getParameter(SDDuckAudioProcessor::paramMix), "Mix", "%", &lookAndFeel);
-
-    sliderThreshOrVel = std::make_unique<HorizontalBarSlider>(apvts.getParameter(SDDuckAudioProcessor::paramThreshold), "Threshold", "dB", &lookAndFeel);
-    sliderScHpf   = std::make_unique<HorizontalBarSlider>(apvts.getParameter(SDDuckAudioProcessor::paramScHpf), "SC HPF", "Hz", &lookAndFeel);
-    sliderScLpf   = std::make_unique<HorizontalBarSlider>(apvts.getParameter(SDDuckAudioProcessor::paramScLpf), "SC LPF", "Hz", &lookAndFeel);
-
-    addAndMakeVisible(sliderDepth.get());
-    addAndMakeVisible(sliderAttack.get());
-    addAndMakeVisible(sliderHold.get());
-    addAndMakeVisible(sliderRelease.get());
-    addAndMakeVisible(sliderCurve.get());
-    addAndMakeVisible(sliderMix.get());
-    addAndMakeVisible(sliderThreshOrVel.get());
-    addAndMakeVisible(sliderScHpf.get());
-    addAndMakeVisible(sliderScLpf.get());
+    setupKnob(knobDepth,     SDDuckAudioProcessor::paramDepth,     "DEPTH",    pctFormatter, parseStandardUnitValue);
+    setupKnob(knobAttack,    SDDuckAudioProcessor::paramAttack,    "ATTACK",   msFormatter,  parseStandardUnitValue);
+    setupKnob(knobHold,      SDDuckAudioProcessor::paramHold,      "HOLD",     msFormatter,  parseStandardUnitValue);
+    setupKnob(knobRelease,   SDDuckAudioProcessor::paramRelease,   "RELEASE",  msFormatter,  parseStandardUnitValue);
+    setupKnob(knobCurve,     SDDuckAudioProcessor::paramCurve,     "CURVE",    curveFormatter, parseStandardUnitValue);
+    setupKnob(knobThreshOrVel, SDDuckAudioProcessor::paramThreshold, "THRESHOLD", dbFormatter, parseStandardUnitValue);
+    setupKnob(knobScHpf,     SDDuckAudioProcessor::paramScHpf,     "SC HPF",   hzFormatter,  parseFreqUnitValue);
+    setupKnob(knobScLpf,     SDDuckAudioProcessor::paramScLpf,     "SC LPF",   hzFormatter,  parseFreqUnitValue);
+    setupKnob(knobMix,       SDDuckAudioProcessor::paramMix,       "MIX",      pctFormatter, parseStandardUnitValue);
+    setupKnob(knobSplitFreq, SDDuckAudioProcessor::paramSplitFreq, "SPLIT FREQ", hzFormatter, parseFreqUnitValue);
 
     btnSplitToggle.setClickingTogglesState(true);
     const bool initialSplit = *apvts.getRawParameterValue(SDDuckAudioProcessor::paramSplitEnabled) > 0.5f;
@@ -726,7 +497,7 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
     {
         const bool active = btnSplitToggle.getToggleState();
         btnSplitToggle.setButtonText(active ? "Split: ON" : "Split: OFF");
-        sliderSplitFreq->setEnabledState(active);
+        knobSplitFreq.slider.setEnabled(active);
         if (auto* param = audioProcessor.getAPVTS().getParameter(SDDuckAudioProcessor::paramSplitEnabled))
         {
             param->beginChangeGesture();
@@ -735,10 +506,6 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
         }
     };
     addAndMakeVisible(btnSplitToggle);
-
-    sliderSplitFreq = std::make_unique<HorizontalBarSlider>(apvts.getParameter(SDDuckAudioProcessor::paramSplitFreq), "Split Freq", "Hz", &lookAndFeel);
-    sliderSplitFreq->setEnabledState(initialSplit);
-    addAndMakeVisible(sliderSplitFreq.get());
 
     const int initialTarget = static_cast<int>(*apvts.getRawParameterValue(SDDuckAudioProcessor::paramChannelMode));
     btnTargetChannel.setButtonText(initialTarget == 0 ? "Target: Stereo" : "Target: Mid Only");
@@ -756,12 +523,24 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
     };
     addAndMakeVisible(btnTargetChannel);
 
+    lastModeIdx = initialMode;
+    if (auto* depthParam = apvts.getParameter(SDDuckAudioProcessor::paramDepth))
+        lastDepthVal = depthParam->convertFrom0to1(depthParam->getValue());
+
     updateModeDependencies();
     applyTheme();
-
-    setSize(680, 390);
+    uiReady = true;
+    // Aspect-ratio locked resizing (540x420 .. 1440x1120), SD-Verb style.
+    // setSize / setResizable / setResizeLimits are called after applyTheme
+    // (editor crash fix, SD-Blast 2026-12-05).
     setResizable(true, true);
-    setResizeLimits(620, 340, 1920, 1080);
+    if (auto* boundsConstrainer = getConstrainer())
+    {
+        boundsConstrainer->setFixedAspectRatio(static_cast<double>(kBaseWidth) / static_cast<double>(kBaseHeight));
+        boundsConstrainer->setMinimumSize(540, 420);
+        boundsConstrainer->setMaximumSize(1440, 1120);
+    }
+    setSize(kBaseWidth, kBaseHeight);
 
     startTimerHz(60);
 }
@@ -772,45 +551,76 @@ SDDuckAudioProcessorEditor::~SDDuckAudioProcessorEditor()
     setLookAndFeel(nullptr);
 }
 
+void SDDuckAudioProcessorEditor::setupKnob(LabeledKnob& knob, const juce::String& paramId, const juce::String& name,
+                                           std::function<juce::String(double)> textFormatter,
+                                           std::function<double(const juce::String&)> textParser)
+{
+    knob.slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+    knob.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 78, 17);
+    knob.slider.setComponentID(paramId);
+    addAndMakeVisible(knob.slider);
+
+    if (auto* param = audioProcessor.getAPVTS().getParameter(paramId))
+    {
+        const float defNorm = param->getDefaultValue();
+        knob.slider.setDoubleClickReturnValue(true, param->convertFrom0to1(defNorm));
+    }
+
+    // Create SliderAttachment first, then apply custom text formatters so
+    // the attachment doesn't overwrite them (SD-Verb order).
+    knob.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
+        audioProcessor.getAPVTS(), paramId, knob.slider);
+
+    if (textFormatter)
+        knob.slider.textFromValueFunction = std::move(textFormatter);
+    if (textParser)
+        knob.slider.valueFromTextFunction = std::move(textParser);
+
+    knob.slider.updateText();
+
+    knob.label.setText(name, juce::dontSendNotification);
+    knob.label.setJustificationType(juce::Justification::centred);
+    knob.label.setFont(lookAndFeel.getNumericFontOptions(11.5f));
+    addAndMakeVisible(knob.label);
+}
+
 void SDDuckAudioProcessorEditor::applyTheme()
 {
     lookAndFeel.setTheme(currentTheme.themeId);
     audioProcessor.setSavedThemeId(static_cast<int>(currentTheme.themeId));
+    btnThemeToggle.setButtonText(currentTheme.isLight() ? "LIGHT" : "DARK");
+    btnColorTheme.setButtonText(currentTheme.isCyan() ? "CYN" : "ORG");
 
-    // ボタン表示は切り替え先を示す (LIGHT/DARK、ORG/CYN)
-    btnThemeToggle.setButtonText(currentTheme.isLight() ? "DARK" : "LIGHT");
-    btnColorTheme.setButtonText(currentTheme.isCyan() ? "ORG" : "CYN");
-
-    comboSyncRate.sendLookAndFeelChange();
-    comboScDetect.sendLookAndFeelChange();
-    comboMidiNote.sendLookAndFeelChange();
-    comboTimebase.sendLookAndFeelChange();
-
-    // 各コンポーネントへテーマ色を伝達
-    visualizer.setTheme(currentTheme);
-
-    auto updateSliderTheme = [this](HorizontalBarSlider* s)
+    const auto& pal = lookAndFeel.getCurrentPalette();
+    for (auto* lbl : { &knobDepth.label, &knobAttack.label, &knobHold.label, &knobRelease.label,
+                       &knobCurve.label, &knobThreshOrVel.label, &knobScHpf.label, &knobScLpf.label,
+                       &knobMix.label, &knobSplitFreq.label })
     {
-        if (s != nullptr)
-            s->setTheme(currentTheme);
-    };
+        lbl->setColour(juce::Label::textColourId, pal.textMain);
+    }
 
-    updateSliderTheme(sliderDepth.get());
-    updateSliderTheme(sliderAttack.get());
-    updateSliderTheme(sliderHold.get());
-    updateSliderTheme(sliderRelease.get());
-    updateSliderTheme(sliderCurve.get());
-    updateSliderTheme(sliderMix.get());
-    updateSliderTheme(sliderThreshOrVel.get());
-    updateSliderTheme(sliderScHpf.get());
-    updateSliderTheme(sliderScLpf.get());
-    updateSliderTheme(sliderSplitFreq.get());
+    for (auto* sl : { &knobDepth.slider, &knobAttack.slider, &knobHold.slider, &knobRelease.slider,
+                      &knobCurve.slider, &knobThreshOrVel.slider, &knobScHpf.slider, &knobScLpf.slider,
+                      &knobMix.slider, &knobSplitFreq.slider })
+    {
+        sl->setColour(juce::Slider::textBoxTextColourId, pal.textMain);
+        sl->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    }
 
     // ボタンの色は RetroLookAndFeel がトグル状態から描く。個別の setColour はしない。
     lblMaxGr.setColour(juce::Label::backgroundColourId, currentTheme.bgCanvas());
     lblMaxGr.setColour(juce::Label::textColourId, currentTheme.textPrimary());
     lblMaxGr.setColour(juce::Label::outlineColourId, currentTheme.borderDark());
 
+    visualizer.setTheme(currentTheme);
+
+    sendLookAndFeelChange();
+    for (auto* box : { &comboSyncRate, &comboScDetect, &comboMidiNote, &comboTimebase })
+    {
+        box->setColour(juce::ComboBox::textColourId, pal.textMain);
+        box->setColour(juce::ComboBox::backgroundColourId, pal.baseBg);
+        box->setColour(juce::ComboBox::outlineColourId, pal.mainAccent);
+    }
     repaint();
 }
 
@@ -828,57 +638,74 @@ void SDDuckAudioProcessorEditor::updateModeDependencies()
     comboScDetect.setVisible(mode == 1);
     comboMidiNote.setVisible(mode == 2);
 
+    // Threshold / Vel Sens は同じノブを共有する。モードが MIDI のときだけ
+    // Vel Sens に結び直し、それ以外は Threshold に戻す。
+    const juce::String targetId = (mode == 2) ? SDDuckAudioProcessor::paramMidiVelSens
+                                              : SDDuckAudioProcessor::paramThreshold;
+    if (knobThreshOrVel.slider.getComponentID() != targetId)
+    {
+        knobThreshOrVel.attachment.reset();
+        knobThreshOrVel.slider.setComponentID(targetId);
+
+        if (auto* param = apvts.getParameter(targetId))
+        {
+            const float defNorm = param->getDefaultValue();
+            knobThreshOrVel.slider.setDoubleClickReturnValue(true, param->convertFrom0to1(defNorm));
+        }
+
+        knobThreshOrVel.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
+            apvts, targetId, knobThreshOrVel.slider);
+
+        if (mode == 2)
+        {
+            knobThreshOrVel.slider.textFromValueFunction = [](double v) { return juce::String(v, 1) + " %"; };
+            knobThreshOrVel.label.setText("VEL SENS", juce::dontSendNotification);
+        }
+        else
+        {
+            knobThreshOrVel.slider.textFromValueFunction = [](double v)
+            {
+                return juce::String(v >= 0.0 ? "+" : "") + juce::String(v, 1) + " dB";
+            };
+            knobThreshOrVel.label.setText("THRESHOLD", juce::dontSendNotification);
+        }
+        knobThreshOrVel.slider.valueFromTextFunction = parseStandardUnitValue;
+        knobThreshOrVel.slider.updateText();
+        knobThreshOrVel.label.setColour(juce::Label::textColourId, lookAndFeel.getCurrentPalette().textMain);
+    }
+
     if (mode == 0) // Sync
     {
-        sliderThreshOrVel->setEnabledState(false);
-        sliderThreshOrVel->setCustomLabel("Threshold");
-        sliderThreshOrVel->updateParameter(apvts.getParameter(SDDuckAudioProcessor::paramThreshold));
-        sliderHold->setEnabledState(true);
-        sliderScHpf->setEnabledState(false);
-        sliderScLpf->setEnabledState(false);
+        knobThreshOrVel.slider.setEnabled(false);
+        knobHold.slider.setEnabled(true);
+        knobScHpf.slider.setEnabled(false);
+        knobScLpf.slider.setEnabled(false);
     }
     else if (mode == 1) // Audio
     {
-        sliderThreshOrVel->setEnabledState(true);
-        sliderThreshOrVel->setCustomLabel("Threshold");
-        sliderThreshOrVel->updateParameter(apvts.getParameter(SDDuckAudioProcessor::paramThreshold));
+        knobThreshOrVel.slider.setEnabled(true);
         // Follow モード時は Hold を無効化、One-Shot のみ有効化
-        sliderHold->setEnabledState(scDetect == 1);
-        sliderScHpf->setEnabledState(true);
-        sliderScLpf->setEnabledState(true);
+        knobHold.slider.setEnabled(scDetect == 1);
+        knobScHpf.slider.setEnabled(true);
+        knobScLpf.slider.setEnabled(true);
     }
     else // MIDI
     {
-        sliderThreshOrVel->setEnabledState(true);
-        sliderThreshOrVel->setCustomLabel("Vel Sens");
-        sliderThreshOrVel->updateParameter(apvts.getParameter(SDDuckAudioProcessor::paramMidiVelSens));
-        sliderHold->setEnabledState(true);
-        sliderScHpf->setEnabledState(false);
-        sliderScLpf->setEnabledState(false);
+        knobThreshOrVel.slider.setEnabled(true);
+        knobHold.slider.setEnabled(true);
+        knobScHpf.slider.setEnabled(false);
+        knobScLpf.slider.setEnabled(false);
     }
+
+    const bool splitActive = *apvts.getRawParameterValue(SDDuckAudioProcessor::paramSplitEnabled) > 0.5f;
+    btnSplitToggle.setToggleState(splitActive, juce::dontSendNotification);
+    btnSplitToggle.setButtonText(splitActive ? "Split: ON" : "Split: OFF");
+    knobSplitFreq.slider.setEnabled(splitActive);
 }
 
 void SDDuckAudioProcessorEditor::timerCallback()
 {
     visualizer.updateFromFifo();
-
-    // HorizontalBarSlider からの再描画要求（オーディオスレッドで立てられたもの）を
-    // メッセージスレッドで処理する
-    auto repaintIfRequested = [](HorizontalBarSlider* s)
-    {
-        if (s != nullptr && s->takeRepaintRequest())
-            s->repaint();
-    };
-    repaintIfRequested(sliderDepth.get());
-    repaintIfRequested(sliderAttack.get());
-    repaintIfRequested(sliderHold.get());
-    repaintIfRequested(sliderRelease.get());
-    repaintIfRequested(sliderCurve.get());
-    repaintIfRequested(sliderMix.get());
-    repaintIfRequested(sliderThreshOrVel.get());
-    repaintIfRequested(sliderScHpf.get());
-    repaintIfRequested(sliderScLpf.get());
-    repaintIfRequested(sliderSplitFreq.get());
 
     auto& apvts = audioProcessor.getAPVTS();
 
@@ -920,6 +747,8 @@ void SDDuckAudioProcessorEditor::timerCallback()
     const bool scListen = *apvts.getRawParameterValue(SDDuckAudioProcessor::paramScListen) > 0.5f;
     btnScListen.setToggleState(scListen, juce::dontSendNotification);
 
+    juce::String scText;
+    juce::Colour scColour = currentTheme.textSecondary();
     if (mode == 1) // Audioモード
     {
         const bool scActive = audioProcessor.getIsSidechainActive();
@@ -928,20 +757,23 @@ void SDDuckAudioProcessorEditor::timerCallback()
         {
             std::ostringstream scSs;
             scSs << "SC: ACTIVE (" << std::fixed << std::setprecision(1) << scPeak << "dB)";
-            lblScStatus.setText(scSs.str(), juce::dontSendNotification);
-            lblScStatus.setColour(juce::Label::textColourId, currentTheme.accent());
+            scText = juce::String(scSs.str());
+            scColour = currentTheme.accent();
         }
         else
         {
-            lblScStatus.setText("SC: NO SIGNAL", juce::dontSendNotification);
-            lblScStatus.setColour(juce::Label::textColourId, currentTheme.statusWarn());
+            scText = "SC: NO SIGNAL";
+            scColour = currentTheme.statusWarn();
         }
     }
     else
     {
-        lblScStatus.setText("SC: READY", juce::dontSendNotification);
-        lblScStatus.setColour(juce::Label::textColourId, currentTheme.textSecondary());
+        scText = "SC: READY";
     }
+    if (scText != lastScText)
+        lastScText = scText;
+    lblScStatus.setText(scText, juce::dontSendNotification);
+    lblScStatus.setColour(juce::Label::textColourId, scColour);
 
     const int currentTarget = static_cast<int>(*apvts.getRawParameterValue(SDDuckAudioProcessor::paramChannelMode));
     btnTargetChannel.setButtonText(currentTarget == 0 ? "Target: Stereo" : "Target: Mid Only");
@@ -949,89 +781,344 @@ void SDDuckAudioProcessorEditor::timerCallback()
     const bool splitActive = *apvts.getRawParameterValue(SDDuckAudioProcessor::paramSplitEnabled) > 0.5f;
     btnSplitToggle.setToggleState(splitActive, juce::dontSendNotification);
     btnSplitToggle.setButtonText(splitActive ? "Split: ON" : "Split: OFF");
-    sliderSplitFreq->setEnabledState(splitActive);
+    knobSplitFreq.slider.setEnabled(splitActive);
+
+    // Sidebar readout cache (MODE / DEPTH).
+    const float depthNow = [&]() -> float
+    {
+        if (auto* p = apvts.getParameter(SDDuckAudioProcessor::paramDepth))
+            return p->convertFrom0to1(p->getValue());
+        return lastDepthVal;
+    }();
+    if (mode != lastModeIdx || std::abs(depthNow - lastDepthVal) > 0.05f)
+    {
+        lastModeIdx = mode;
+        lastDepthVal = depthNow;
+        repaint();
+    }
+}
+
+void SDDuckAudioProcessorEditor::rebuildSidebarDecorPath()
+{
+    sidebarDecorStrokePath.clear();
+    sidebarDecorFillPath.clear();
+    sidebarDecorSubFillPath.clear();
+
+    const float scaleX = static_cast<float>(getWidth()) / static_cast<float>(kBaseWidth);
+    const float scaleY = static_cast<float>(getHeight()) / static_cast<float>(kBaseHeight);
+    const float scale  = juce::jmin(scaleX, scaleY);
+
+    const float sbW = static_cast<float>(getWidth()) * (164.0f / static_cast<float>(kBaseWidth));
+
+    // --- 1. Upper-right accent honeycomb + 45-deg parallel lines (SD-Verb) ---
+    {
+        const float rTop = 13.5f * scale;
+        const float cx1 = sbW - 14.0f * scaleX;
+        const float cy1 = 22.0f * scaleY;
+        addHexagonToPath(sidebarDecorSubFillPath, cx1, cy1, rTop * 0.72f);
+        addHexagonToPath(sidebarDecorStrokePath, cx1, cy1, rTop);
+        addHexagonToPath(sidebarDecorStrokePath, cx1 - rTop * 1.55f, cy1 + rTop * 0.88f, rTop * 0.56f);
+
+        for (int k = 0; k < 2; ++k)
+        {
+            const float off = static_cast<float>(k) * 4.0f * scale;
+            sidebarDecorStrokePath.startNewSubPath(cx1 - 36.0f * scaleX, 6.0f * scaleY + off);
+            sidebarDecorStrokePath.lineTo(sbW - 22.0f * scaleX - off, 6.0f * scaleY + off);
+            sidebarDecorStrokePath.lineTo(sbW - 8.0f * scaleX - off, 20.0f * scaleY + off * 1.6f);
+            sidebarDecorStrokePath.lineTo(sbW - 8.0f * scaleX - off, 125.0f * scaleY);
+        }
+    }
+
+    // --- 2. Main Y2K Honeycomb Cluster (y = 240..360, below the readouts) ---
+    struct HexSpec { float x; float y; float r; int style; }; // 0: double-stroke, 1: solid white, 2: solid subDecor + stroke
+    const HexSpec cluster[] = {
+        {  38.0f, 276.0f, 20.0f, 0 },
+        {  72.0f, 295.0f, 20.0f, 1 },
+        {  38.0f, 315.0f, 19.0f, 2 },
+        { 104.0f, 275.0f, 15.0f, 0 },
+        { 105.0f, 313.0f, 16.0f, 0 },
+        {  72.0f, 334.0f, 15.0f, 1 },
+        {  14.0f, 297.0f, 12.0f, 1 },
+        {  16.0f, 340.0f, 11.0f, 0 },
+        { 128.0f, 338.0f, 12.0f, 2 },
+        { 132.0f, 250.0f, 10.0f, 0 }
+    };
+
+    for (const auto& h : cluster)
+    {
+        const float cx = h.x * scaleX;
+        const float cy = h.y * scaleY;
+        const float r  = h.r * scale;
+
+        if (h.style == 1)
+        {
+            addHexagonToPath(sidebarDecorFillPath, cx, cy, r * 0.82f);
+        }
+        else if (h.style == 2)
+        {
+            addHexagonToPath(sidebarDecorSubFillPath, cx, cy, r * 0.78f);
+            addHexagonToPath(sidebarDecorStrokePath, cx, cy, r);
+        }
+        else
+        {
+            addHexagonToPath(sidebarDecorStrokePath, cx, cy, r);
+            addHexagonToPath(sidebarDecorStrokePath, cx, cy, r * 0.64f);
+        }
+    }
+
+    // --- 3. 2 parallel 45-degree bent vector lines around lower cluster ---
+    for (int k = 0; k < 2; ++k)
+    {
+        const float off = static_cast<float>(k) * 4.0f * scale;
+        sidebarDecorStrokePath.startNewSubPath(0.0f, 246.0f * scaleY + off);
+        sidebarDecorStrokePath.lineTo(28.0f * scaleX - off * 0.5f, 246.0f * scaleY + off);
+        sidebarDecorStrokePath.lineTo(48.0f * scaleX - off * 0.5f, 266.0f * scaleY + off);
+        sidebarDecorStrokePath.lineTo(118.0f * scaleX, 266.0f * scaleY + off);
+        sidebarDecorStrokePath.lineTo(138.0f * scaleX + off * 0.5f, 246.0f * scaleY + off);
+        sidebarDecorStrokePath.lineTo(sbW - 6.0f * scaleX, 246.0f * scaleY + off);
+
+        sidebarDecorStrokePath.startNewSubPath(0.0f, 355.0f * scaleY - off);
+        sidebarDecorStrokePath.lineTo(86.0f * scaleX, 355.0f * scaleY - off);
+        sidebarDecorStrokePath.lineTo(106.0f * scaleX + off * 0.5f, 335.0f * scaleY - off);
+        sidebarDecorStrokePath.lineTo(sbW - 6.0f * scaleX, 335.0f * scaleY - off);
+    }
 }
 
 void SDDuckAudioProcessorEditor::paint(juce::Graphics& g)
 {
-    g.fillAll(currentTheme.bgMain());
+    const auto& pal = lookAndFeel.getCurrentPalette();
+    const float scaleX = static_cast<float>(getWidth()) / static_cast<float>(kBaseWidth);
+    const float scaleY = static_cast<float>(getHeight()) / static_cast<float>(kBaseHeight);
+    const float scale  = juce::jmin(scaleX, scaleY);
+
+    const float sidebarW = 164.0f * scaleX;
+    const float visH     = static_cast<float>(kVisHeight) * scaleY;
+
+    // 1. Main background (solid opaque baseBg)
+    g.fillAll(pal.baseBg);
+
+    // 2. Left Sidebar (solid opaque sidebarBg)
+    const juce::Rectangle<float> sidebarRect(0.0f, 0.0f, sidebarW, static_cast<float>(getHeight()));
+    g.setColour(pal.sidebarBg);
+    g.fillRect(sidebarRect);
+
+    // Cached Y2K honeycomb clusters & parallel lines inside sidebar
+    {
+        juce::Graphics::ScopedSaveState state(g);
+        g.reduceClipRegion(sidebarRect.toNearestInt());
+
+        g.setColour(pal.subDecor);
+        g.fillPath(sidebarDecorSubFillPath);
+
+        g.setColour(pal.textInverted);
+        g.fillPath(sidebarDecorFillPath);
+        g.strokePath(sidebarDecorStrokePath, juce::PathStrokeType(juce::jmax(1.1f, 1.35f * scale)));
+
+        // 4 vertical circular dot rings at right side of lower cluster
+        const float dotCx = sidebarW - 14.0f * scaleX;
+        const float dotStartY = 264.0f * scaleY;
+        const float dotDia = 6.0f * scale;
+        const float dotStep = 10.5f * scaleY;
+        for (int i = 0; i < 4; ++i)
+        {
+            const float cy = dotStartY + static_cast<float>(i) * dotStep;
+            if (i == 0)
+                g.fillEllipse(dotCx - dotDia * 0.5f, cy - dotDia * 0.5f, dotDia, dotDia);
+            else
+                g.drawEllipse(dotCx - dotDia * 0.5f, cy - dotDia * 0.5f, dotDia, dotDia, 1.4f * scale);
+        }
+    }
+
+    // Divider line inside right edge of sidebar + crisp outer edge
+    g.setColour(pal.baseBg);
+    g.fillRect(sidebarW - 4.0f * scaleX, 0.0f, 2.0f, static_cast<float>(getHeight()));
+    g.setColour(pal.textMain);
+    g.fillRect(sidebarW - 1.5f, 0.0f, 1.5f, static_cast<float>(getHeight()));
+
+    // Sidebar text: Title & sub-label. 20 pt keeps "SD-Duck" (7 chars)
+    // inside the 164 px sidebar (the old editor had no title at all).
+    g.setColour(pal.textInverted);
+    g.setFont(lookAndFeel.getHeavyFontOptions(20.0f * scaleY));
+    g.drawFittedText("SD-Duck", juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(11.0f * scaleY),
+                                                      juce::roundToInt(sidebarW - 30.0f * scaleX), juce::roundToInt(30.0f * scaleY)),
+                     juce::Justification::centredLeft, 1, 0.80f);
+
+    g.setFont(lookAndFeel.getNumericFontOptions(10.8f * scaleY));
+    g.drawFittedText("DUCKING & SIDECHAIN", juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(41.0f * scaleY),
+                                                                  juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(14.0f * scaleY)),
+                     juce::Justification::centredLeft, 1, 0.80f);
+
+    // Micro spec graphic line below title
+    g.setColour(pal.headerBandBg);
+    g.fillRect(12.0f * scaleX, 57.0f * scaleY, sidebarW - 26.0f * scaleX, 13.0f * scaleY);
+    g.setColour(pal.textInverted);
+    g.setFont(lookAndFeel.getNumericFontOptions(8.0f * scaleY));
+    g.drawFittedText("DUCK // TRACK INSERT // VST3",
+                     juce::Rectangle<int>(juce::roundToInt(15.0f * scaleX), juce::roundToInt(57.0f * scaleY),
+                                          juce::roundToInt(sidebarW - 32.0f * scaleX), juce::roundToInt(13.0f * scaleY)),
+                     juce::Justification::centredLeft, 1, 0.80f);
+
+    // Sidebar readouts: MODE & DEPTH
+    static const char* kModeNames[3] = { "Sync", "Audio", "MIDI" };
+    g.setColour(pal.textInverted);
+    g.setFont(lookAndFeel.getNumericFontOptions(11.5f * scaleY));
+    g.drawText("MODE", juce::Rectangle<float>(12.0f * scaleX, 82.0f * scaleY, sidebarW - 24.0f * scaleX, 15.0f * scaleY),
+               juce::Justification::centredLeft, false);
+
+    g.setFont(lookAndFeel.getHeavyFontOptions(22.5f * scaleY));
+    g.drawFittedText(juce::String(kModeNames[juce::jlimit(0, 2, lastModeIdx)]),
+                     juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(97.0f * scaleY),
+                                          juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(27.0f * scaleY)),
+                     juce::Justification::centredLeft, 1, 0.80f);
+
+    g.setFont(lookAndFeel.getNumericFontOptions(11.5f * scaleY));
+    g.drawText("DEPTH", juce::Rectangle<float>(12.0f * scaleX, 136.0f * scaleY, sidebarW - 24.0f * scaleX, 15.0f * scaleY),
+               juce::Justification::centredLeft, false);
+
+    g.setFont(lookAndFeel.getHeavyFontOptions(22.5f * scaleY));
+    g.drawFittedText(juce::String(lastDepthVal, 1) + " %",
+                     juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(151.0f * scaleY),
+                                          juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(27.0f * scaleY)),
+                     juce::Justification::centredLeft, 1, 0.80f);
+
+    // SC status line (updated by the timer).
+    g.setColour(pal.textInverted);
+    g.setFont(lookAndFeel.getNumericFontOptions(11.5f * scaleY));
+    g.drawFittedText(lastScText,
+                     juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(186.0f * scaleY),
+                                          juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(15.0f * scaleY)),
+                     juce::Justification::centredLeft, 1, 0.80f);
+
+    // 3. Area Divider Lines (solid opaque 1.5px)
+    g.setColour(pal.textMain);
+    g.fillRect(sidebarW, visH - 1.0f, static_cast<float>(getWidth()) - sidebarW, 1.5f);
+
+    const float ctrlX = sidebarW;
+    const float ctrlW = static_cast<float>(getWidth()) - sidebarW;
+    const float colW  = ctrlW / 3.0f;
+
+    g.fillRect(ctrlX + colW - 0.75f, visH, 1.5f, static_cast<float>(getHeight()) - visH);
+    g.fillRect(ctrlX + colW * 2.0f - 0.75f, visH, 1.5f, static_cast<float>(getHeight()) - visH);
+
+    // 4. Y2K Solid-band Section Headers (height 18px scaled)
+    const float bandH = 18.0f * scaleY;
+    const float bandY = visH + 6.0f * scaleY + 24.0f * scaleY + 6.0f * scaleY;
+    const char* colTitles[3] = { "1. DUCKING", "2. DETECT", "3. OUTPUT" };
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto bandRect = juce::Rectangle<float>(ctrlX + colW * static_cast<float>(i) + 4.0f * scaleX,
+                                                     bandY,
+                                                     colW - 8.0f * scaleX,
+                                                     bandH);
+        g.setColour(pal.headerBandBg);
+        g.fillRect(bandRect);
+
+        g.setColour(pal.textInverted);
+        g.setFont(lookAndFeel.getHeavyFontOptions(10.2f * scaleY));
+        g.drawFittedText(colTitles[i], bandRect.reduced(6.0f * scaleX, 0.0f).toNearestInt(),
+                         juce::Justification::centredLeft, 1, 0.80f);
+    }
 }
 
 void SDDuckAudioProcessorEditor::resized()
 {
-    const int w = getWidth();
-    const int h = getHeight();
+    if (!uiReady)
+        return;
 
-    constexpr int topBarHeight = 28;
-    constexpr int controlPanelHeight = 114; // 38px * 3行
-    const int visualizerHeight = h - topBarHeight - controlPanelHeight;
+    rebuildSidebarDecorPath();
 
-    // --- Top Bar (28px) ---
-    // 左: モード切替タブ (SYNC / AUDIO / MIDI) 計 165 px
-    constexpr int btnWidth = 55;
-    btnModeSync.setBounds(0, 0, btnWidth, topBarHeight);
-    btnModeAudio.setBounds(btnWidth, 0, btnWidth, topBarHeight);
-    btnModeMidi.setBounds(btnWidth * 2, 0, btnWidth, topBarHeight);
+    const float scaleX = static_cast<float>(getWidth()) / static_cast<float>(kBaseWidth);
+    const float scaleY = static_cast<float>(getHeight()) / static_cast<float>(kBaseHeight);
 
-    // 中央: モード別設定 (Rate / Detect / Note)。左のタブの直後に置く。
-    // 中央配置にすると SC ステータス表示と重なった（680 px で 15 px、620 px で 45 px）。
-    constexpr int centerWidth = 140;
-    constexpr int centerX = btnWidth * 3 + 5; // 170
-    comboSyncRate.setBounds(centerX, 2, centerWidth, topBarHeight - 4);
-    comboScDetect.setBounds(centerX, 2, centerWidth, topBarHeight - 4);
-    comboMidiNote.setBounds(centerX, 2, centerWidth, topBarHeight - 4);
+    const int sidebarW = juce::roundToInt(164.0f * scaleX);
+    const int visH     = juce::roundToInt(static_cast<float>(kVisHeight) * scaleY);
 
-    // 右: SC Status & SC MON & THEME (右端から ORG/CYN, LIGHT/DARK, MON の順) 計 145 px
-    constexpr int colorBtnWidth = 50;
-    constexpr int themeBtnWidth = 50;
-    constexpr int monBtnWidth = 45;
-    const int rightButtonsX = w - colorBtnWidth - themeBtnWidth - monBtnWidth;
-    btnColorTheme.setBounds(w - colorBtnWidth, 0, colorBtnWidth, topBarHeight);
-    btnThemeToggle.setBounds(w - colorBtnWidth - themeBtnWidth, 0, themeBtnWidth, topBarHeight);
-    btnScListen.setBounds(rightButtonsX, 0, monBtnWidth, topBarHeight);
-    // SC ステータス表示: 中央コンボと右ボタン群の間の空きをすべて使う。
-    // 680 px では幅 215 px、620 px では幅 155 px になる。
-    // 最長の表示「SC: ACTIVE (-60.0dB)」は 11 px フォントで約 109 px のため、
-    // 620 px でも収まる。
-    const int scStatusX = centerX + centerWidth + 5;
-    lblScStatus.setBounds(scStatusX, 0, rightButtonsX - scStatusX - 5, topBarHeight);
+    // Top-right Visualizer.
+    visualizer.setBounds(sidebarW, 0, getWidth() - sidebarW, visH);
 
-    // --- Visualizer ---
-    visualizer.setBounds(0, topBarHeight, w, visualizerHeight);
+    // Timebase combo + Max GR label over the visualizer's bottom strip.
+    comboTimebase.setBounds(sidebarW + 8, visH - 26, 110, 20);
+    lblMaxGr.setBounds(getWidth() - 130, visH - 26, 122, 20);
 
-    comboTimebase.setBounds(8, topBarHeight + visualizerHeight - 26, 110, 20);
-    lblMaxGr.setBounds(w - 130, topBarHeight + visualizerHeight - 26, 122, 20);
+    // Sidebar Theme buttons at bottom
+    const int btnW = juce::roundToInt(64.0f * scaleX);
+    const int btnH = juce::roundToInt(24.0f * scaleY);
+    const int btnY = getHeight() - btnH - juce::roundToInt(15.0f * scaleY);
+    btnThemeToggle.setBounds(juce::roundToInt(12.0f * scaleX), btnY, btnW, btnH);
+    btnColorTheme.setBounds(sidebarW - btnW - juce::roundToInt(12.0f * scaleX), btnY, btnW, btnH);
 
-    // --- Control Panel (3行 x 4列 = 12セル均等配置, 114px) ---
-    auto controlArea = juce::Rectangle<int>(0, topBarHeight + visualizerHeight, w, controlPanelHeight);
+    // Mode row: tabs + mode combo + SC status + MON (below the visualizer)
+    const int modeY = visH + juce::roundToInt(6.0f * scaleY);
+    const int modeH = juce::roundToInt(24.0f * scaleY);
+    const int ctrlX = sidebarW;
+    const int ctrlW = getWidth() - sidebarW;
+    const int tabW = juce::roundToInt(52.0f * scaleX);
+    const int comboW = juce::roundToInt(140.0f * scaleX);
+    const int monW = juce::roundToInt(45.0f * scaleX);
+    const int gap = juce::roundToInt(4.0f * scaleX);
+    btnModeSync.setBounds(ctrlX, modeY, tabW, modeH);
+    btnModeAudio.setBounds(ctrlX + tabW, modeY, tabW, modeH);
+    btnModeMidi.setBounds(ctrlX + tabW * 2, modeY, tabW, modeH);
+    const int modeComboX = ctrlX + tabW * 3 + gap;
+    comboSyncRate.setBounds(modeComboX, modeY, comboW, modeH);
+    comboScDetect.setBounds(modeComboX, modeY, comboW, modeH);
+    comboMidiNote.setBounds(modeComboX, modeY, comboW, modeH);
+    btnScListen.setBounds(getWidth() - monW, modeY, monW, modeH);
+    const int scStatusX = modeComboX + comboW + gap;
+    lblScStatus.setBounds(scStatusX, modeY, getWidth() - monW - gap - scStatusX, modeH);
 
-    const int colWidth = w / 4;
-    const int rowHeight = controlPanelHeight / 3;
+    // Three sections below the mode row.
+    const int bandY = modeY + modeH + juce::roundToInt(6.0f * scaleY);
+    const int knobTop = bandY + juce::roundToInt(18.0f * scaleY) + juce::roundToInt(4.0f * scaleY);
+    const int knobH = getHeight() - knobTop - juce::roundToInt(8.0f * scaleY);
+    const int colW = ctrlW / 3;
 
-    auto getCellBounds = [&](int row, int col) -> juce::Rectangle<int>
+    auto placeKnob = [this, scaleY](LabeledKnob& k, juce::Rectangle<int> cell)
     {
-        const int x = col * colWidth;
-        const int cellW = (col == 3) ? (w - x) : colWidth;
-        const int y = controlArea.getY() + row * rowHeight;
-        const int cellH = (row == 2) ? (controlArea.getBottom() - y) : rowHeight;
-        return juce::Rectangle<int>(x, y, cellW, cellH);
+        const int lblH = juce::roundToInt(14.0f * scaleY);
+        k.label.setFont(lookAndFeel.getNumericFontOptions(juce::jmax(10.0f, 11.5f * scaleY)));
+        k.label.setBounds(cell.removeFromTop(lblH));
+        k.slider.setBounds(cell.reduced(0, juce::roundToInt(1.0f * scaleY)));
     };
 
-    // 行 0: 基本 / アタック / スプリットON・OFF / SC HPF
-    sliderDepth->setBounds(getCellBounds(0, 0));
-    sliderAttack->setBounds(getCellBounds(0, 1));
-    btnSplitToggle.setBounds(getCellBounds(0, 2));
-    sliderScHpf->setBounds(getCellBounds(0, 3));
+    auto placeButton = [](juce::TextButton& btn, juce::Rectangle<int> cell)
+    {
+        btn.setBounds(cell.reduced(4, juce::roundToInt(cell.getHeight() * 0.28f)));
+    };
 
-    // 行 1: 閾値・感度 / ホールド / スプリット周波数 / SC LPF
-    sliderThreshOrVel->setBounds(getCellBounds(1, 0));
-    sliderHold->setBounds(getCellBounds(1, 1));
-    sliderSplitFreq->setBounds(getCellBounds(1, 2));
-    sliderScLpf->setBounds(getCellBounds(1, 3));
+    const int rowH = knobH / 2;
+    const int halfW = colW / 2;
 
-    // 行 2: カーブ / リリース / ターゲット / ミックス
-    sliderCurve->setBounds(getCellBounds(2, 0));
-    sliderRelease->setBounds(getCellBounds(2, 1));
-    btnTargetChannel.setBounds(getCellBounds(2, 2));
-    sliderMix->setBounds(getCellBounds(2, 3));
+    // Column 1: 1. DUCKING (2x2 knobs)
+    {
+        auto col = juce::Rectangle<int>(ctrlX, knobTop, colW, knobH).reduced(juce::roundToInt(4.0f * scaleX), 0);
+        auto row1 = col.removeFromTop(rowH);
+        placeKnob(knobDepth,  row1.removeFromLeft(halfW));
+        placeKnob(knobAttack, row1);
+        auto row2 = col;
+        placeKnob(knobHold,    row2.removeFromLeft(halfW));
+        placeKnob(knobRelease, row2);
+    }
+
+    // Column 2: 2. DETECT (2x2 knobs)
+    {
+        auto col = juce::Rectangle<int>(ctrlX + colW, knobTop, colW, knobH).reduced(juce::roundToInt(4.0f * scaleX), 0);
+        auto row1 = col.removeFromTop(rowH);
+        placeKnob(knobCurve,       row1.removeFromLeft(halfW));
+        placeKnob(knobThreshOrVel, row1);
+        auto row2 = col;
+        placeKnob(knobScHpf, row2.removeFromLeft(halfW));
+        placeKnob(knobScLpf, row2);
+    }
+
+    // Column 3: 3. OUTPUT (Mix / Split Freq + Split toggle / Target button)
+    {
+        auto col = juce::Rectangle<int>(ctrlX + colW * 2, knobTop, colW, knobH).reduced(juce::roundToInt(4.0f * scaleX), 0);
+        auto row1 = col.removeFromTop(rowH);
+        placeKnob(knobMix,       row1.removeFromLeft(halfW));
+        placeKnob(knobSplitFreq, row1);
+        auto row2 = col;
+        placeButton(btnSplitToggle,   row2.removeFromLeft(halfW));
+        placeButton(btnTargetChannel, row2);
+    }
 }

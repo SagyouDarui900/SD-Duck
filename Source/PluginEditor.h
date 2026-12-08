@@ -4,6 +4,7 @@
 #include "ui/RetroLookAndFeel.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <atomic>
+#include <functional>
 #include <vector>
 
 // SD-Verb と共通のパレットを使うテーマ色。旧 ThemeColors のメソッド名を残し、
@@ -18,7 +19,7 @@
 //   statusWarn -> ライト 0xFFC03222 / ダーク 0xFFC94A38
 struct ThemeColors
 {
-    sdduck::ThemeId themeId = sdduck::ThemeId::DarkOrange;
+    sdduck::ThemeId themeId = sdduck::ThemeId::LightOrange;
     sdduck::ColorPalette palette = sdduck::getPalette(themeId);
 
     void setThemeId(sdduck::ThemeId id)
@@ -53,62 +54,49 @@ struct ThemeColors
     juce::Colour statusWarn() const   { return isLight() ? juce::Colour(0xFFC03222) : juce::Colour(0xFFC94A38); }
 };
 
-// 水平バーゲージスライダー
-class HorizontalBarSlider : public juce::Component,
-                            private juce::AudioProcessorParameter::Listener
+namespace sdduck
+{
+
+// Rotary knob (SD-Verb's RetroSlider). Double-click resets to the
+// parameter default (handled by Slider); Alt+Click / Shift+
+// Double-click opens the text box; right-click is left for the host
+// context menu (mouseDown returns early on popup clicks).
+class RetroSlider : public juce::Slider
 {
 public:
-    HorizontalBarSlider(juce::RangedAudioParameter* parameter,
-                        const juce::String& labelText,
-                        const juce::String& unitSuffix = "",
-                        const sdduck::RetroLookAndFeel* lookAndFeel = nullptr);
-    ~HorizontalBarSlider() override;
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isAltDown())
+        {
+            showTextBox();
+            return;
+        }
+        if (e.mods.isPopupMenu())
+            return;
 
-    void paint(juce::Graphics& g) override;
-    void resized() override;
+        juce::Slider::mouseDown(e);
+    }
 
-    void mouseDown(const juce::MouseEvent& e) override;
-    void mouseDrag(const juce::MouseEvent& e) override;
-    void mouseUp(const juce::MouseEvent& e) override;
-    void mouseDoubleClick(const juce::MouseEvent& e) override;
-    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    void mouseDoubleClick(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isShiftDown())
+        {
+            showTextBox();
+            return;
+        }
+        juce::Slider::mouseDoubleClick(e);
+    }
 
-    void setEnabledState(bool shouldBeEnabled);
-    void setCustomLabel(const juce::String& newLabel) { label = newLabel; repaint(); }
-    void updateParameter(juce::RangedAudioParameter* newParam);
-    void setTheme(const ThemeColors& newTheme) { theme = newTheme; repaint(); }
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+            return;
 
-    // オーディオスレッドからの再描画要求を取り出す。要求があれば true を返し、
-    // フラグを消す。エディタのタイマーが呼び、メッセージスレッドで repaint する。
-    // parameterValueChanged はオーディオスレッドで走ることがあるため、
-    // MessageManager::callAsync（メッセージ確保あり）は使わない。
-    bool takeRepaintRequest() noexcept { return repaintRequested.exchange(false, std::memory_order_acq_rel); }
-
-private:
-    void parameterValueChanged(int parameterIndex, float newValue) override;
-    void parameterGestureChanged(int parameterIndex, bool gestureIsStarting) override {}
-
-    juce::String getFormattedValue() const;
-    juce::FontOptions getHeavyFontOptions(float height) const;
-    juce::FontOptions getNumericFontOptions(float height) const;
-
-    juce::RangedAudioParameter* param = nullptr;
-    juce::String label;
-    juce::String suffix;
-    bool isEnabled = true;
-    bool isDragging = false;
-    float dragStartValue = 0.0f;
-    juce::Point<int> dragStartPos;
-
-    ThemeColors theme;
-    const sdduck::RetroLookAndFeel* lookAndFeel = nullptr;
-    std::unique_ptr<juce::TextEditor> inlineEditor;
-
-    // parameterValueChanged（オーディオスレッドで走ることがある）からの再描画要求
-    std::atomic<bool> repaintRequested { false };
-
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(HorizontalBarSlider)
+        juce::Slider::mouseUp(e);
+    }
 };
+
+} // namespace sdduck
 
 // メインビジュアライザーコンポーネント
 class VisualizerComponent : public juce::Component
@@ -186,15 +174,31 @@ public:
     void resized() override;
 
 private:
+    struct LabeledKnob
+    {
+        sdduck::RetroSlider slider;
+        juce::Label label;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
+    };
+
     void timerCallback() override;
     void updateModeDependencies();
     void applyTheme();
+    void setupKnob(LabeledKnob& knob, const juce::String& paramId, const juce::String& name,
+                   std::function<juce::String(double)> textFormatter = nullptr,
+                   std::function<double(const juce::String&)> textParser = nullptr);
+    void rebuildSidebarDecorPath();
 
     SDDuckAudioProcessor& audioProcessor;
     ThemeColors currentTheme;
     sdduck::RetroLookAndFeel lookAndFeel;
 
-    // Top Bar
+    // Visualizer (top-right, over the sidebar's right side)
+    VisualizerComponent visualizer;
+    juce::ComboBox comboTimebase;
+    juce::Label lblMaxGr;
+
+    // Mode row (below the visualizer): mode tabs + mode combo + SC status + MON
     juce::TextButton btnModeSync { "SYNC" };
     juce::TextButton btnModeAudio { "AUDIO" };
     juce::TextButton btnModeMidi { "MIDI" };
@@ -205,31 +209,35 @@ private:
 
     juce::Label lblScStatus;
     juce::TextButton btnScListen { "MON" };
+
+    // Sidebar theme buttons (bottom of the sidebar)
     juce::TextButton btnThemeToggle { "LIGHT" };
-    juce::TextButton btnColorTheme { "CYN" };
+    juce::TextButton btnColorTheme { "ORG" };
 
-    // Visualizer
-    VisualizerComponent visualizer;
-    juce::ComboBox comboTimebase;
-    juce::Label lblMaxGr;
+    // Knobs, in three sections:
+    // 1. DUCKING: Depth / Attack / Hold / Release
+    // 2. DETECT: Curve / Threshold-or-Vel / SC HPF / SC LPF
+    // 3. OUTPUT: Mix / Split Freq (+ Split toggle / Target button cells)
+    LabeledKnob knobDepth, knobAttack, knobHold, knobRelease;
+    LabeledKnob knobCurve, knobThreshOrVel, knobScHpf, knobScLpf;
+    LabeledKnob knobMix, knobSplitFreq;
 
-    // Control Panel Sliders
-    std::unique_ptr<HorizontalBarSlider> sliderDepth;
-    std::unique_ptr<HorizontalBarSlider> sliderAttack;
-    std::unique_ptr<HorizontalBarSlider> sliderHold;
-    std::unique_ptr<HorizontalBarSlider> sliderRelease;
-    std::unique_ptr<HorizontalBarSlider> sliderCurve;
-    std::unique_ptr<HorizontalBarSlider> sliderMix;
-    std::unique_ptr<HorizontalBarSlider> sliderThreshOrVel;
-    std::unique_ptr<HorizontalBarSlider> sliderScHpf;
-    std::unique_ptr<HorizontalBarSlider> sliderScLpf;
+    // Split toggle and Target buttons (cells in the OUTPUT section)
+    juce::TextButton btnSplitToggle { "Split: OFF" };
+    juce::TextButton btnTargetChannel { "Target: Stereo" };
 
-    // Split 複合セル
-    juce::TextButton btnSplitToggle { "OFF" };
-    std::unique_ptr<HorizontalBarSlider> sliderSplitFreq;
+    // Cached Y2K honeycomb clusters & geometric vector decor (SD-Verb).
+    juce::Path sidebarDecorStrokePath;
+    juce::Path sidebarDecorFillPath;
+    juce::Path sidebarDecorSubFillPath;
 
-    // Target (Stereo / Mid Only) ボタン
-    juce::TextButton btnTargetChannel { "Stereo" };
+    // Sidebar readout cache (updated by the timer, drawn by paint()).
+    int lastModeIdx = 0;
+    float lastDepthVal = 80.0f;
+    juce::String lastScText = "SC: READY";
+
+    // Set at the end of the constructor; resized() returns early until then.
+    bool uiReady = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SDDuckAudioProcessorEditor)
 };

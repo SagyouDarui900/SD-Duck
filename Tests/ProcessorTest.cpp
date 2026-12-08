@@ -78,9 +78,9 @@ void testStateSaveRestore()
     checkNear(getPlain(proc2, "mix"), 75.0f, 0.1f, "mix restore");
     CHECK(proc2.getSavedThemeId() == 3);
 
-    // A fresh processor has the default theme (DarkOrange = 1)
+    // A fresh processor has the default theme (LightOrange = 0, v0.4.0)
     SDDuckAudioProcessor proc3;
-    CHECK(proc3.getSavedThemeId() == 1);
+    CHECK(proc3.getSavedThemeId() == 0);
 
     std::cout << "  [OK] state save/restore (parameters + theme)\n";
 }
@@ -201,15 +201,174 @@ void testNonFiniteInputGuard()
 
     std::cout << "  [OK] non-finite input guard (sync + audio/follow, no follower poisoning)\n";
 }
+void checkLayoutNoOverlap(juce::AudioProcessorEditor& editor, int w, int h)
+{
+    editor.setSize(w, h);
+    const auto bounds = editor.getLocalBounds();
+    const int n = editor.getNumChildComponents();
+    CHECK(n > 0);
+    for (int i = 0; i < n; ++i)
+    {
+        const auto* c = editor.getChildComponent(i);
+        if (!c->isVisible())
+            continue;
+        const auto cb = c->getBounds();
+        CHECK(bounds.contains(cb));
+        if (dynamic_cast<const juce::ResizableCornerComponent*>(c) != nullptr)
+            continue;
+        // comboTimebase / Max GR label sit on top of the visualizer's
+        // bottom strip by design (SD-Verb layout), so pairs involving
+        // the visualizer are exempt from the overlap check.
+        const bool cIsVisualizer = (c->getName() == "visualizer");
+        for (int j = i + 1; j < n; ++j)
+        {
+            const auto* c2 = editor.getChildComponent(j);
+            if (!c2->isVisible() || dynamic_cast<const juce::ResizableCornerComponent*>(c2) != nullptr)
+                continue;
+            if (cIsVisualizer || c2->getName() == "visualizer")
+                continue;
+            if (cb.intersects(c2->getBounds()))
+            {
+                std::cerr << "OVERLAP at " << w << "x" << h << ": child " << i << " "
+                          << cb.toString() << " vs child " << j << " "
+                          << c2->getBounds().toString() << std::endl;
+                std::exit(1);
+            }
+        }
+    }
+}
+
+juce::Component* findChildByText(juce::Component& parent, const juce::String& text)
+{
+    for (int i = 0; i < parent.getNumChildComponents(); ++i)
+    {
+        auto* c = parent.getChildComponent(i);
+        if (auto* lbl = dynamic_cast<juce::Label*>(c))
+        {
+            if (lbl->getText() == text)
+                return lbl;
+        }
+        if (auto* found = findChildByText(*c, text))
+            return found;
+    }
+    return nullptr;
+}
+
+juce::Slider* findSliderById(juce::Component& parent, const juce::String& id)
+{
+    for (int i = 0; i < parent.getNumChildComponents(); ++i)
+    {
+        auto* c = parent.getChildComponent(i);
+        if (auto* sl = dynamic_cast<juce::Slider*>(c))
+        {
+            if (sl->getComponentID() == id)
+                return sl;
+        }
+        if (auto* found = findSliderById(*c, id))
+            return found;
+    }
+    return nullptr;
+}
+
+void testEditorLayoutAndModeSwitch()
+{
+    // SD-Verb-style editor: 720x560 base, fixed aspect, up to 1440x1120.
+    const int sizes[2][2] = { { 720, 560 }, { 1440, 1120 } };
+
+    // Sync mode (default): Rate combo visible, Threshold knob disabled.
+    {
+        SDDuckAudioProcessor proc;
+        proc.prepareToPlay(kSampleRate, 512);
+        auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc.createEditor());
+        CHECK(editor != nullptr);
+        CHECK(editor->getWidth() == 720 && editor->getHeight() == 560);
+
+        for (int s = 0; s < 2; ++s)
+            checkLayoutNoOverlap(*editor, sizes[s][0], sizes[s][1]);
+
+        CHECK(findChildByText(*editor, "THRESHOLD") != nullptr);
+        CHECK(findChildByText(*editor, "VEL SENS") == nullptr);
+        auto* threshSlider = findSliderById(*editor, "threshold");
+        CHECK(threshSlider != nullptr);
+        CHECK(!threshSlider->isEnabled()); // Sync mode: Threshold disabled
+        editor.reset();
+    }
+
+    // Audio mode: Detect combo visible, Threshold + SC filters enabled.
+    {
+        SDDuckAudioProcessor proc;
+        proc.prepareToPlay(kSampleRate, 512);
+        setParam(proc, "mode", 1.0f); // Audio
+        auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc.createEditor());
+        CHECK(editor != nullptr);
+        for (int s = 0; s < 2; ++s)
+            checkLayoutNoOverlap(*editor, sizes[s][0], sizes[s][1]);
+
+        CHECK(findChildByText(*editor, "THRESHOLD") != nullptr);
+        auto* threshSlider = findSliderById(*editor, "threshold");
+        CHECK(threshSlider != nullptr);
+        CHECK(threshSlider->isEnabled());
+        auto* hpfSlider = findSliderById(*editor, "sc_hpf");
+        CHECK(hpfSlider != nullptr);
+        CHECK(hpfSlider->isEnabled());
+        editor.reset();
+    }
+
+    // MIDI mode: Note combo visible, shared knob becomes Vel Sens.
+    {
+        SDDuckAudioProcessor proc;
+        proc.prepareToPlay(kSampleRate, 512);
+        setParam(proc, "mode", 2.0f); // MIDI
+        auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc.createEditor());
+        CHECK(editor != nullptr);
+        for (int s = 0; s < 2; ++s)
+            checkLayoutNoOverlap(*editor, sizes[s][0], sizes[s][1]);
+
+        CHECK(findChildByText(*editor, "VEL SENS") != nullptr);
+        CHECK(findChildByText(*editor, "THRESHOLD") == nullptr);
+        auto* velSlider = findSliderById(*editor, "midi_vel_sens");
+        CHECK(velSlider != nullptr);
+        CHECK(velSlider->isEnabled());
+        editor.reset();
+    }
+
+    std::cout << "  [OK] editor layout (720x560 / 1440x1120) and mode switch (Sync/Audio/MIDI)\n";
+}
+
+void testEditorStateRestore()
+{
+    SDDuckAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+    setParam(proc, "mode", 1.0f); // Audio
+    setParam(proc, "depth", 50.0f);
+    proc.setSavedThemeId(3); // DarkCyan
+    juce::MemoryBlock savedState;
+    proc.getStateInformation(savedState);
+
+    SDDuckAudioProcessor proc2;
+    proc2.prepareToPlay(kSampleRate, 512);
+    auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc2.createEditor());
+    CHECK(editor != nullptr);
+    proc2.setStateInformation(savedState.getData(), static_cast<int>(savedState.getSize()));
+    CHECK(proc2.getSavedThemeId() == 3);
+    checkNear(getPlain(proc2, "mode"), 1.0f, 0.01f, "mode restore with open editor");
+    checkNear(getPlain(proc2, "depth"), 50.0f, 0.1f, "depth restore with open editor");
+    editor.reset();
+
+    std::cout << "  [OK] state restore with open editor\n";
+}
 } // namespace
 
 int main()
 {
+    juce::ScopedJuceInitialiser_GUI guiInit;
     std::cout << "Running ProcessorTest...\n";
 
     testStateSaveRestore();
     testLegacyThemeProperty();
     testNonFiniteInputGuard();
+    testEditorLayoutAndModeSwitch();
+    testEditorStateRestore();
 
     std::cout << "All ProcessorTest checks PASSED.\n";
     return 0;
