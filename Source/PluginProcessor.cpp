@@ -497,6 +497,26 @@ void SDDuckAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     }
 }
 
+void SDDuckAudioProcessor::toggleAB()
+{
+    auto cur = apvts.copyState();
+    if (!otherSlotState.isValid())
+    {
+        otherSlotState = cur.createCopy();
+        slotBActive = true;
+        return;
+    }
+    auto next = otherSlotState.createCopy();
+    otherSlotState = cur.createCopy();
+    apvts.replaceState(next);
+    slotBActive = !slotBActive;
+}
+
+void SDDuckAudioProcessor::copyCurrentToOtherAB()
+{
+    otherSlotState = apvts.copyState().createCopy();
+}
+
 juce::AudioProcessorEditor* SDDuckAudioProcessor::createEditor()
 {
     return new SDDuckAudioProcessorEditor(*this);

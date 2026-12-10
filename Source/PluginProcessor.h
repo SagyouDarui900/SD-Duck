@@ -100,6 +100,14 @@ public:
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
     LockFreeFifo<VisualPacket, 2048>& getVisualFifo() noexcept { return visualFifo; }
 
+    // A/B slot compare, same pattern as SD-EQ: swap the whole APVTS state
+    // with the stored other slot. No automation notification is sent for
+    // the swap itself; valueTreeRedirected re-syncs the parameters and
+    // the editor attachments.
+    void toggleAB();
+    void copyCurrentToOtherAB();
+    bool isSlotBActive() const noexcept { return slotBActive; }
+
     float getLastSidechainPeakDb() const noexcept { return lastScPeakDb.load(std::memory_order_relaxed); }
     bool getIsSidechainActive() const noexcept { return lastScActive.load(std::memory_order_relaxed); }
 
@@ -132,6 +140,8 @@ private:
     static double getRateMultiplier(int rateIndex);
 
     juce::AudioProcessorValueTreeState apvts;
+    juce::ValueTree otherSlotState;
+    bool slotBActive = false;
     DuckingEngine duckingEngine;
     CrossoverFilter crossoverFilter;
 

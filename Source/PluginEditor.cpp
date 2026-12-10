@@ -3,12 +3,13 @@
 #include <iomanip>
 #include <sstream>
 
-// SD-Verb-style editor: 720x560, fixed aspect ratio, 164 px left
-// sidebar with honeycomb decor, rotary knobs (RetroSlider) in three
-// sections, the Duck visualizer on top. The DSP, parameters and
-// mode-dependent behaviour are unchanged from the bar-slider editor.
+// SD-Duck editor: 720x560, fixed aspect ratio, 164 px left sidebar
+// with SD-Duck honeycomb / trigger-trace decor, rotary knobs
+// (RetroSlider) in three sections, the Duck visualizer on top.
+// The DSP, parameters and mode-dependent behaviour are unchanged
+// from the bar-slider editor.
 
-// ボタン / コンボボックスの描画は sdduck::RetroLookAndFeel（SD-Verb と共通）が行う。
+// ボタン / コンボボックスの描画は sdduck::RetroLookAndFeel が行う。
 
 namespace
 {
@@ -16,20 +17,55 @@ constexpr int kBaseWidth  = 720;
 constexpr int kBaseHeight = 560;
 constexpr int kVisHeight  = 172;
 
-void addHexagonToPath(juce::Path& path, float cx, float cy, float radius)
+// 45-degree chamfered rectangle (top-right corner cut), same Y2K header
+// shape as SD-EQ v1.1.3. Used for the three section headers.
+void drawChamferedRect(juce::Graphics& g, juce::Rectangle<float> r, float cut)
 {
-    constexpr float kDeg60 = 1.0471975511965977f; // pi / 3 (flat-top hexagon)
-    for (int i = 0; i < 6; ++i)
-    {
-        const float angle = static_cast<float>(i) * kDeg60;
-        const float px = cx + radius * std::cos(angle);
-        const float py = cy + radius * std::sin(angle);
-        if (i == 0)
-            path.startNewSubPath(px, py);
-        else
-            path.lineTo(px, py);
-    }
-    path.closeSubPath();
+    juce::Path p;
+    p.startNewSubPath(r.getX(), r.getY());
+    p.lineTo(r.getRight() - cut, r.getY());
+    p.lineTo(r.getRight(), r.getY() + cut);
+    p.lineTo(r.getRight(), r.getBottom());
+    p.lineTo(r.getX(), r.getBottom());
+    p.closeSubPath();
+    g.fillPath(p);
+}
+
+// Small filled via (circular land) added to a path.
+void addViaToPath(juce::Path& path, float cx, float cy, float dia)
+{
+    path.addEllipse(cx - dia * 0.5f, cy - dia * 0.5f, dia, dia);
+}
+
+// Shared layout geometry (SD-EQ Layout policy): paint() and resized()
+// both derive every coordinate from these base 720x560 values, so the
+// two functions can never drift apart.
+struct Layout
+{
+    float scaleX = 1.0f, scaleY = 1.0f, scale = 1.0f;
+    float sidebarW = 164.0f, visH = 172.0f;
+    float modeY = 178.0f, modeH = 24.0f;
+    float bandY = 208.0f, bandH = 18.0f, knobTop = 230.0f;
+    float ctrlX = 164.0f, ctrlW = 556.0f, colW = 0.0f;
+};
+
+Layout computeLayout(int width, int height)
+{
+    Layout l;
+    l.scaleX = static_cast<float>(width) / static_cast<float>(kBaseWidth);
+    l.scaleY = static_cast<float>(height) / static_cast<float>(kBaseHeight);
+    l.scale = juce::jmin(l.scaleX, l.scaleY);
+    l.sidebarW = 164.0f * l.scaleX;
+    l.visH = static_cast<float>(kVisHeight) * l.scaleY;
+    l.modeY = l.visH + 6.0f * l.scaleY;
+    l.modeH = 24.0f * l.scaleY;
+    l.bandY = l.modeY + l.modeH + 6.0f * l.scaleY;
+    l.bandH = 18.0f * l.scaleY;
+    l.knobTop = l.bandY + l.bandH + 4.0f * l.scaleY;
+    l.ctrlX = l.sidebarW;
+    l.ctrlW = static_cast<float>(width) - l.sidebarW;
+    l.colW = l.ctrlW / 3.0f;
+    return l;
 }
 
 double parseStandardUnitValue(const juce::String& text)
@@ -87,7 +123,7 @@ void VisualizerComponent::rebuildBackgroundCache()
 
     const float dbLevels[] = { 0.0f, -6.0f, -12.0f, -24.0f };
     if (lookAndFeel != nullptr)
-        g.setFont(lookAndFeel->getNumericFontOptions(11.5f));
+        g.setFont(lookAndFeel->monoFont(11.5f));
     else
         g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
 
@@ -100,7 +136,7 @@ void VisualizerComponent::rebuildBackgroundCache()
         g.drawHorizontalLine(y, 0.0f, static_cast<float>(w));
 
         g.setColour(theme.gridLabel());
-        juce::String text = juce::String(static_cast<int>(db)) + "dB";
+        juce::String text = juce::String(static_cast<int>(db)) + " dB";
         // -24dB は左下の comboTimebase (幅110px, x=8) と重ならないよう x=122 に配置
         const int textX = (db <= -23.0f) ? 122 : 6;
         g.drawText(text, textX, std::max(0, y - 14), 42, 14, juce::Justification::bottomLeft);
@@ -121,6 +157,24 @@ void VisualizerComponent::rebuildBackgroundCache()
 void VisualizerComponent::resized()
 {
     rebuildBackgroundCache();
+    rebuildCornerDecorPath();
+}
+
+// Zone D: 45-degree chamfer corner lines + 3 px vias in the visualizer
+// frame corners. Only the top corners are free: the bottom corners are
+// covered by the timebase combo (left) and the Max GR label (right).
+void VisualizerComponent::rebuildCornerDecorPath()
+{
+    cornerDecorPath.clear();
+    cornerViaPath.clear();
+    const float w = static_cast<float>(getWidth());
+    const float cut = 10.0f;
+    cornerDecorPath.startNewSubPath(2.0f, 2.0f + cut);
+    cornerDecorPath.lineTo(2.0f + cut, 2.0f);
+    cornerDecorPath.startNewSubPath(w - 2.0f - cut, 2.0f);
+    cornerDecorPath.lineTo(w - 2.0f, 2.0f + cut);
+    addViaToPath(cornerViaPath, 16.0f, 16.0f, 3.0f);
+    addViaToPath(cornerViaPath, w - 16.0f, 16.0f, 3.0f);
 }
 
 juce::Colour VisualizerComponent::getGrColor(float grDb) const
@@ -319,6 +373,11 @@ void VisualizerComponent::paint(juce::Graphics& g)
 
     g.setColour(theme.borderDark());
     g.drawRect(getLocalBounds(), 1.5f);
+
+    // Zone D corner decor (cached path, drawn over the waveform).
+    g.setColour(theme.palette.borderLine);
+    g.strokePath(cornerDecorPath, juce::PathStrokeType(1.0f));
+    g.fillPath(cornerViaPath);
 }
 
 // ==============================================================================
@@ -331,8 +390,8 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
     VisualPacket dummy;
     while (audioProcessor.getVisualFifo().pop(dummy)) {}
 
-    currentTheme.setThemeId(static_cast<sdduck::ThemeId>(juce::jlimit(0, 3, audioProcessor.getSavedThemeId())));
-
+    // No theme switching: the saved themeId (if any) is ignored and the
+    // fixed Light / Orange palette is always used.
     setLookAndFeel(&lookAndFeel);
 
     auto& apvts = audioProcessor.getAPVTS();
@@ -347,7 +406,7 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
     };
     addAndMakeVisible(comboTimebase);
 
-    lblMaxGr.setFont(lookAndFeel.getNumericFontOptions(11.0f));
+    lblMaxGr.setFont(lookAndFeel.monoFont(11.0f));
     lblMaxGr.setText("Max GR:  0.0 dB", juce::dontSendNotification);
     lblMaxGr.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(lblMaxGr);
@@ -422,9 +481,23 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
     };
     addAndMakeVisible(comboMidiNote);
 
-    lblScStatus.setFont(lookAndFeel.getNumericFontOptions(11.0f));
+    lblScStatus.setFont(lookAndFeel.monoFont(11.0f));
     lblScStatus.setText("SC: READY", juce::dontSendNotification);
     addAndMakeVisible(lblScStatus);
+
+    // A/B slot compare (same pattern as SD-EQ). The button sits over the
+    // visualizer's top-right corner; the slot is swapped with no
+    // automation notification (see SDDuckAudioProcessor::toggleAB).
+    abBtn.getProperties().set("darkStyle", true);
+    abBtn.onClick = [this]()
+    {
+        audioProcessor.toggleAB();
+        abBtn.setButtonText(audioProcessor.isSlotBActive() ? "B" : "A");
+        abBtn.setToggleState(audioProcessor.isSlotBActive(), juce::dontSendNotification);
+        updateModeDependencies();
+        repaint();
+    };
+    addAndMakeVisible(abBtn);
 
     btnScListen.setClickingTogglesState(true);
     btnScListen.onClick = [this]()
@@ -437,24 +510,6 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
         }
     };
     addAndMakeVisible(btnScListen);
-
-    // テーマ切り替えボタン (表示は現在のテーマ: LIGHT/DARK、ORG/CYN)
-    btnThemeToggle.onClick = [this]()
-    {
-        const auto id = static_cast<sdduck::ThemeId>(
-            (static_cast<int>(currentTheme.themeId) & 2) | (currentTheme.isLight() ? 1 : 0));
-        currentTheme.setThemeId(id);
-        applyTheme();
-    };
-    addAndMakeVisible(btnThemeToggle);
-    btnColorTheme.onClick = [this]()
-    {
-        const auto id = static_cast<sdduck::ThemeId>(
-            (currentTheme.isCyan() ? 0 : 2) | (static_cast<int>(currentTheme.themeId) & 1));
-        currentTheme.setThemeId(id);
-        applyTheme();
-    };
-    addAndMakeVisible(btnColorTheme);
 
     auto pctFormatter = [](double v) { return juce::String(v, 1) + " %"; };
     auto msFormatter = [](double v)
@@ -530,7 +585,7 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
     updateModeDependencies();
     applyTheme();
     uiReady = true;
-    // Aspect-ratio locked resizing (540x420 .. 1440x1120), SD-Verb style.
+    // Aspect-ratio locked resizing (540x420 .. 1440x1120).
     // setSize / setResizable / setResizeLimits are called after applyTheme
     // (editor crash fix, SD-Blast 2026-12-05).
     setResizable(true, true);
@@ -557,6 +612,9 @@ void SDDuckAudioProcessorEditor::setupKnob(LabeledKnob& knob, const juce::String
 {
     knob.slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     knob.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 78, 17);
+    // Same rotary range as SD-EQ so the LookAndFeel dot/arc math matches.
+    knob.slider.setRotaryParameters(juce::MathConstants<float>::pi * 1.25f,
+                                    juce::MathConstants<float>::pi * 2.75f, true);
     knob.slider.setComponentID(paramId);
     addAndMakeVisible(knob.slider);
 
@@ -567,7 +625,7 @@ void SDDuckAudioProcessorEditor::setupKnob(LabeledKnob& knob, const juce::String
     }
 
     // Create SliderAttachment first, then apply custom text formatters so
-    // the attachment doesn't overwrite them (SD-Verb order).
+    // the attachment doesn't overwrite them.
     knob.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
         audioProcessor.getAPVTS(), paramId, knob.slider);
 
@@ -580,17 +638,14 @@ void SDDuckAudioProcessorEditor::setupKnob(LabeledKnob& knob, const juce::String
 
     knob.label.setText(name, juce::dontSendNotification);
     knob.label.setJustificationType(juce::Justification::centred);
-    knob.label.setFont(lookAndFeel.getNumericFontOptions(11.5f));
+    knob.label.setFont(lookAndFeel.monoFont(11.5f));
     addAndMakeVisible(knob.label);
 }
 
 void SDDuckAudioProcessorEditor::applyTheme()
 {
-    lookAndFeel.setTheme(currentTheme.themeId);
-    audioProcessor.setSavedThemeId(static_cast<int>(currentTheme.themeId));
-    btnThemeToggle.setButtonText(currentTheme.isLight() ? "LIGHT" : "DARK");
-    btnColorTheme.setButtonText(currentTheme.isCyan() ? "CYN" : "ORG");
-
+    // Fixed Light / Orange palette; there is no theme switching and the
+    // saved themeId is never written back.
     const auto& pal = lookAndFeel.getCurrentPalette();
     for (auto* lbl : { &knobDepth.label, &knobAttack.label, &knobHold.label, &knobRelease.label,
                        &knobCurve.label, &knobThreshOrVel.label, &knobScHpf.label, &knobScLpf.label,
@@ -608,11 +663,11 @@ void SDDuckAudioProcessorEditor::applyTheme()
     }
 
     // ボタンの色は RetroLookAndFeel がトグル状態から描く。個別の setColour はしない。
-    lblMaxGr.setColour(juce::Label::backgroundColourId, currentTheme.bgCanvas());
-    lblMaxGr.setColour(juce::Label::textColourId, currentTheme.textPrimary());
-    lblMaxGr.setColour(juce::Label::outlineColourId, currentTheme.borderDark());
+    lblMaxGr.setColour(juce::Label::backgroundColourId, theme.bgCanvas());
+    lblMaxGr.setColour(juce::Label::textColourId, theme.textPrimary());
+    lblMaxGr.setColour(juce::Label::outlineColourId, theme.borderDark());
 
-    visualizer.setTheme(currentTheme);
+    visualizer.setTheme(theme);
 
     sendLookAndFeelChange();
     for (auto* box : { &comboSyncRate, &comboScDetect, &comboMidiNote, &comboTimebase })
@@ -748,7 +803,7 @@ void SDDuckAudioProcessorEditor::timerCallback()
     btnScListen.setToggleState(scListen, juce::dontSendNotification);
 
     juce::String scText;
-    juce::Colour scColour = currentTheme.textSecondary();
+    juce::Colour scColour = theme.textSecondary();
     if (mode == 1) // Audioモード
     {
         const bool scActive = audioProcessor.getIsSidechainActive();
@@ -756,14 +811,14 @@ void SDDuckAudioProcessorEditor::timerCallback()
         if (scActive)
         {
             std::ostringstream scSs;
-            scSs << "SC: ACTIVE (" << std::fixed << std::setprecision(1) << scPeak << "dB)";
+            scSs << "SC: ACTIVE (" << std::fixed << std::setprecision(1) << scPeak << " dB)";
             scText = juce::String(scSs.str());
-            scColour = currentTheme.accent();
+            scColour = theme.accent();
         }
         else
         {
             scText = "SC: NO SIGNAL";
-            scColour = currentTheme.statusWarn();
+            scColour = theme.statusWarn();
         }
     }
     else
@@ -798,101 +853,125 @@ void SDDuckAudioProcessorEditor::timerCallback()
     }
 }
 
+// SD-Duck decor (Zone A top-right, Zone B lower sidebar). Only subDecor
+// and textInverted are used here. All coordinates are base 720x560 coords,
+// scaled by scaleX/scaleY. Nothing overlaps the title, subtitle, spec tag,
+// MODE/DEPTH readouts or the SC status line (which end at y = 201).
 void SDDuckAudioProcessorEditor::rebuildSidebarDecorPath()
 {
-    sidebarDecorStrokePath.clear();
-    sidebarDecorFillPath.clear();
-    sidebarDecorSubFillPath.clear();
+    sidebarFillWhitePath.clear();
+    sidebarStrokeWhitePath.clear();
+    sidebarStrokeWhiteThinPath.clear();
+    sidebarHexThickPath.clear();
+    sidebarStrokeSubPath.clear();
 
     const float scaleX = static_cast<float>(getWidth()) / static_cast<float>(kBaseWidth);
     const float scaleY = static_cast<float>(getHeight()) / static_cast<float>(kBaseHeight);
     const float scale  = juce::jmin(scaleX, scaleY);
+    auto sx = [scaleX](float v) { return v * scaleX; };
+    auto sy = [scaleY](float v) { return v * scaleY; };
 
-    const float sbW = static_cast<float>(getWidth()) * (164.0f / static_cast<float>(kBaseWidth));
+    // --- Zone A: small hexagon in the top-right corner, clear of the title
+    // text (which ends near x = 118) and the subtitle (which ends near
+    // x = 138), plus a short 45-degree lead-out trace with a ring via.
+    sdduck::addHexagonToPath(sidebarStrokeSubPath, sx(146.0f), sy(20.0f), 9.0f * scale);
+    sdduck::addHexagonToPath(sidebarFillWhitePath, sx(146.0f), sy(20.0f), 4.0f * scale);
+    sidebarStrokeSubPath.startNewSubPath(sx(153.0f), sy(13.0f));
+    sidebarStrokeSubPath.lineTo(sx(160.0f), sy(6.0f));
+    sidebarStrokeSubPath.addEllipse(sx(153.0f) - 2.5f * scale, sy(13.0f) - 2.5f * scale,
+                                    5.0f * scale, 5.0f * scale);
 
-    // --- 1. Upper-right accent honeycomb + 45-deg parallel lines (SD-Verb) ---
+    // --- Zone B: honeycomb row. Five flat-top hexagons at y = 252, pitch
+    // 28 px, r = 11 px, styles left to right: filled, thick outline, thin
+    // outline, filled, thick outline (periodic level change).
+    const float hexY = sy(252.0f);
+    const float hexR = 11.0f * scale;
+    const float hexXs[5] = { 20.0f, 48.0f, 76.0f, 104.0f, 132.0f };
+    for (int i = 0; i < 5; ++i)
     {
-        const float rTop = 13.5f * scale;
-        const float cx1 = sbW - 14.0f * scaleX;
-        const float cy1 = 22.0f * scaleY;
-        addHexagonToPath(sidebarDecorSubFillPath, cx1, cy1, rTop * 0.72f);
-        addHexagonToPath(sidebarDecorStrokePath, cx1, cy1, rTop);
-        addHexagonToPath(sidebarDecorStrokePath, cx1 - rTop * 1.55f, cy1 + rTop * 0.88f, rTop * 0.56f);
-
-        for (int k = 0; k < 2; ++k)
-        {
-            const float off = static_cast<float>(k) * 4.0f * scale;
-            sidebarDecorStrokePath.startNewSubPath(cx1 - 36.0f * scaleX, 6.0f * scaleY + off);
-            sidebarDecorStrokePath.lineTo(sbW - 22.0f * scaleX - off, 6.0f * scaleY + off);
-            sidebarDecorStrokePath.lineTo(sbW - 8.0f * scaleX - off, 20.0f * scaleY + off * 1.6f);
-            sidebarDecorStrokePath.lineTo(sbW - 8.0f * scaleX - off, 125.0f * scaleY);
-        }
-    }
-
-    // --- 2. Main Y2K Honeycomb Cluster (y = 240..360, below the readouts) ---
-    struct HexSpec { float x; float y; float r; int style; }; // 0: double-stroke, 1: solid white, 2: solid subDecor + stroke
-    const HexSpec cluster[] = {
-        {  38.0f, 276.0f, 20.0f, 0 },
-        {  72.0f, 295.0f, 20.0f, 1 },
-        {  38.0f, 315.0f, 19.0f, 2 },
-        { 104.0f, 275.0f, 15.0f, 0 },
-        { 105.0f, 313.0f, 16.0f, 0 },
-        {  72.0f, 334.0f, 15.0f, 1 },
-        {  14.0f, 297.0f, 12.0f, 1 },
-        {  16.0f, 340.0f, 11.0f, 0 },
-        { 128.0f, 338.0f, 12.0f, 2 },
-        { 132.0f, 250.0f, 10.0f, 0 }
-    };
-
-    for (const auto& h : cluster)
-    {
-        const float cx = h.x * scaleX;
-        const float cy = h.y * scaleY;
-        const float r  = h.r * scale;
-
-        if (h.style == 1)
-        {
-            addHexagonToPath(sidebarDecorFillPath, cx, cy, r * 0.82f);
-        }
-        else if (h.style == 2)
-        {
-            addHexagonToPath(sidebarDecorSubFillPath, cx, cy, r * 0.78f);
-            addHexagonToPath(sidebarDecorStrokePath, cx, cy, r);
-        }
+        const float cx = sx(hexXs[i]);
+        if (i == 0 || i == 3)
+            sdduck::addHexagonToPath(sidebarFillWhitePath, cx, hexY, hexR);
+        else if (i == 1 || i == 4)
+            sdduck::addHexagonToPath(sidebarHexThickPath, cx, hexY, hexR);
         else
-        {
-            addHexagonToPath(sidebarDecorStrokePath, cx, cy, r);
-            addHexagonToPath(sidebarDecorStrokePath, cx, cy, r * 0.64f);
-        }
+            sdduck::addHexagonToPath(sidebarStrokeSubPath, cx, hexY, hexR);
     }
 
-    // --- 3. 2 parallel 45-degree bent vector lines around lower cluster ---
-    for (int k = 0; k < 2; ++k)
+    // --- Zone B: main signal line (thick, textInverted) with a switch
+    // break, and the trigger line (thin, subDecor) joining at the control
+    // node. Main line y = 340 from x = 0 to 96, gap 96..112, resume to 164.
+    // Switch blade: 45-degree diagonal from (96, 340) to (112, 324).
+    sidebarStrokeWhitePath.startNewSubPath(sx(0.0f), sy(340.0f));
+    sidebarStrokeWhitePath.lineTo(sx(96.0f), sy(340.0f));
+    sidebarStrokeWhitePath.startNewSubPath(sx(112.0f), sy(340.0f));
+    sidebarStrokeWhitePath.lineTo(sx(164.0f), sy(340.0f));
+    sidebarStrokeWhitePath.startNewSubPath(sx(96.0f), sy(340.0f));
+    sidebarStrokeWhitePath.lineTo(sx(112.0f), sy(324.0f));
+    // Via rings at the switch contacts.
+    sidebarStrokeWhiteThinPath.addEllipse(sx(96.0f) - 3.0f * scale, sy(340.0f) - 3.0f * scale,
+                                          6.0f * scale, 6.0f * scale);
+    // Trigger line: down from (148, 236), 45 degrees to (112, 332), then
+    // vertical into the control node at (112, 340).
+    sidebarStrokeSubPath.startNewSubPath(sx(148.0f), sy(236.0f));
+    sidebarStrokeSubPath.lineTo(sx(148.0f), sy(296.0f));
+    sidebarStrokeSubPath.lineTo(sx(112.0f), sy(332.0f));
+    sidebarStrokeSubPath.lineTo(sx(112.0f), sy(340.0f));
+    sidebarStrokeSubPath.addEllipse(sx(148.0f) - 3.0f * scale, sy(236.0f) - 3.0f * scale,
+                                    6.0f * scale, 6.0f * scale);
+    // Control node: double circle at the trigger/main junction.
+    sidebarStrokeWhiteThinPath.addEllipse(sx(112.0f) - 5.5f * scale, sy(340.0f) - 5.5f * scale,
+                                          11.0f * scale, 11.0f * scale);
+    addViaToPath(sidebarFillWhitePath, sx(112.0f), sy(340.0f), 5.0f * scale);
+}
+
+// Zone C: guide trace from the SC status label down to the OUTPUT section
+// header, plus vias at the top and bottom of the column dividers. The
+// trace lands on the empty right end of the 3. OUTPUT header band (its
+// text sits on the left), because the mode row below the SC status label
+// has no free space. Rebuilt in resized(), after all bounds are set.
+void SDDuckAudioProcessorEditor::rebuildMainDecorPath()
+{
+    mainDecorStrokePath.clear();
+    mainDecorFillPath.clear();
+
+    const Layout L = computeLayout(getWidth(), getHeight());
+    const float scaleX = L.scaleX;
+    const float scaleY = L.scaleY;
+    const float scale  = L.scale;
+    const float visH = L.visH;
+    const float ctrlX = L.ctrlX;
+    const float ctrlW = L.ctrlW;
+    const float colW = L.colW;
+
+    // Divider vias (top just below the visualizer, bottom near the edge).
+    for (int i = 1; i <= 2; ++i)
     {
-        const float off = static_cast<float>(k) * 4.0f * scale;
-        sidebarDecorStrokePath.startNewSubPath(0.0f, 246.0f * scaleY + off);
-        sidebarDecorStrokePath.lineTo(28.0f * scaleX - off * 0.5f, 246.0f * scaleY + off);
-        sidebarDecorStrokePath.lineTo(48.0f * scaleX - off * 0.5f, 266.0f * scaleY + off);
-        sidebarDecorStrokePath.lineTo(118.0f * scaleX, 266.0f * scaleY + off);
-        sidebarDecorStrokePath.lineTo(138.0f * scaleX + off * 0.5f, 246.0f * scaleY + off);
-        sidebarDecorStrokePath.lineTo(sbW - 6.0f * scaleX, 246.0f * scaleY + off);
-
-        sidebarDecorStrokePath.startNewSubPath(0.0f, 355.0f * scaleY - off);
-        sidebarDecorStrokePath.lineTo(86.0f * scaleX, 355.0f * scaleY - off);
-        sidebarDecorStrokePath.lineTo(106.0f * scaleX + off * 0.5f, 335.0f * scaleY - off);
-        sidebarDecorStrokePath.lineTo(sbW - 6.0f * scaleX, 335.0f * scaleY - off);
+        const float dx = ctrlX + colW * static_cast<float>(i);
+        addViaToPath(mainDecorFillPath, dx, visH + 3.0f * scaleY, 3.0f * scale);
+        addViaToPath(mainDecorFillPath, dx, static_cast<float>(getHeight()) - 5.0f * scaleY, 3.0f * scale);
     }
+
+    // 45-degree trigger guide from the SC status label to the OUTPUT header.
+    const auto scBounds = lblScStatus.getBounds().toFloat();
+    const float startX = scBounds.getRight() - 2.0f * scaleX;
+    const float startY = scBounds.getBottom() + 1.0f * scaleY;
+    mainDecorStrokePath.startNewSubPath(startX, startY);
+    mainDecorStrokePath.lineTo(startX + 12.0f * scale, startY + 12.0f * scale);
+    addViaToPath(mainDecorFillPath, startX, startY, 3.0f * scale);
+    addViaToPath(mainDecorFillPath, startX + 12.0f * scale, startY + 12.0f * scale, 3.0f * scale);
 }
 
 void SDDuckAudioProcessorEditor::paint(juce::Graphics& g)
 {
     const auto& pal = lookAndFeel.getCurrentPalette();
-    const float scaleX = static_cast<float>(getWidth()) / static_cast<float>(kBaseWidth);
-    const float scaleY = static_cast<float>(getHeight()) / static_cast<float>(kBaseHeight);
-    const float scale  = juce::jmin(scaleX, scaleY);
+    const Layout L = computeLayout(getWidth(), getHeight());
+    const float scaleX = L.scaleX;
+    const float scaleY = L.scaleY;
+    const float scale  = L.scale;
 
-    const float sidebarW = 164.0f * scaleX;
-    const float visH     = static_cast<float>(kVisHeight) * scaleY;
+    const float sidebarW = L.sidebarW;
+    const float visH     = L.visH;
 
     // 1. Main background (solid opaque baseBg)
     g.fillAll(pal.baseBg);
@@ -902,80 +981,73 @@ void SDDuckAudioProcessorEditor::paint(juce::Graphics& g)
     g.setColour(pal.sidebarBg);
     g.fillRect(sidebarRect);
 
-    // Cached Y2K honeycomb clusters & parallel lines inside sidebar
+    // Cached SD-Duck decor inside the sidebar (Zone A / B). Sidebar decor
+    // uses subDecor and textInverted only.
     {
         juce::Graphics::ScopedSaveState state(g);
         g.reduceClipRegion(sidebarRect.toNearestInt());
 
-        g.setColour(pal.subDecor);
-        g.fillPath(sidebarDecorSubFillPath);
-
         g.setColour(pal.textInverted);
-        g.fillPath(sidebarDecorFillPath);
-        g.strokePath(sidebarDecorStrokePath, juce::PathStrokeType(juce::jmax(1.1f, 1.35f * scale)));
-
-        // 4 vertical circular dot rings at right side of lower cluster
-        const float dotCx = sidebarW - 14.0f * scaleX;
-        const float dotStartY = 264.0f * scaleY;
-        const float dotDia = 6.0f * scale;
-        const float dotStep = 10.5f * scaleY;
-        for (int i = 0; i < 4; ++i)
-        {
-            const float cy = dotStartY + static_cast<float>(i) * dotStep;
-            if (i == 0)
-                g.fillEllipse(dotCx - dotDia * 0.5f, cy - dotDia * 0.5f, dotDia, dotDia);
-            else
-                g.drawEllipse(dotCx - dotDia * 0.5f, cy - dotDia * 0.5f, dotDia, dotDia, 1.4f * scale);
-        }
+        g.fillPath(sidebarFillWhitePath);
+        g.setColour(pal.subDecor);
+        g.strokePath(sidebarStrokeSubPath, juce::PathStrokeType(1.1f * scale));
+        g.setColour(pal.textInverted);
+        g.strokePath(sidebarHexThickPath, juce::PathStrokeType(2.0f * scale));
+        g.strokePath(sidebarStrokeWhitePath, juce::PathStrokeType(1.8f * scale));
+        g.strokePath(sidebarStrokeWhiteThinPath, juce::PathStrokeType(1.2f * scale));
     }
 
-    // Divider line inside right edge of sidebar + crisp outer edge
-    g.setColour(pal.baseBg);
-    g.fillRect(sidebarW - 4.0f * scaleX, 0.0f, 2.0f, static_cast<float>(getHeight()));
+    // Sidebar boundary, SD-EQ style: textMain 2 px line with mainAccent
+    // vias at the top and bottom ends.
     g.setColour(pal.textMain);
-    g.fillRect(sidebarW - 1.5f, 0.0f, 1.5f, static_cast<float>(getHeight()));
+    g.fillRect(sidebarW - 2.0f * scaleX, 0.0f, 2.0f * scaleX, static_cast<float>(getHeight()));
+    g.setColour(pal.mainAccent);
+    const float viaDia = 3.6f * scale;
+    const float viaCx = sidebarW - 1.0f * scaleX;
+    g.fillEllipse(viaCx - viaDia * 0.5f, 4.0f * scaleY - viaDia * 0.5f, viaDia, viaDia);
+    g.fillEllipse(viaCx - viaDia * 0.5f, static_cast<float>(getHeight()) - 4.0f * scaleY - viaDia * 0.5f, viaDia, viaDia);
 
-    // Sidebar text: Title & sub-label. 20 pt keeps "SD-Duck" (7 chars)
-    // inside the 164 px sidebar (the old editor had no title at all).
+    // Sidebar text: Title & sub-label. Labels use displayFont, values use
+    // displayFont 18 pt, the spec tag uses monoFont 10.5 pt (SD-EQ hierarchy).
     g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.getHeavyFontOptions(20.0f * scaleY));
+    g.setFont(lookAndFeel.displayFont(21.0f * scaleY));
     g.drawFittedText("SD-Duck", juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(11.0f * scaleY),
                                                       juce::roundToInt(sidebarW - 30.0f * scaleX), juce::roundToInt(30.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
-    g.setFont(lookAndFeel.getNumericFontOptions(10.8f * scaleY));
-    g.drawFittedText("DUCKING & SIDECHAIN", juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(41.0f * scaleY),
-                                                                  juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(14.0f * scaleY)),
+    g.setFont(lookAndFeel.displayFont(10.5f * scaleY));
+    g.drawFittedText("SIDECHAIN DUCKER", juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(41.0f * scaleY),
+                                                               juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(14.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
-    // Micro spec graphic line below title
+    // Micro spec tag below the title (headerBandBg background, mono text).
     g.setColour(pal.headerBandBg);
-    g.fillRect(12.0f * scaleX, 57.0f * scaleY, sidebarW - 26.0f * scaleX, 13.0f * scaleY);
+    g.fillRect(12.0f * scaleX, 57.0f * scaleY, sidebarW - 26.0f * scaleX, 14.0f * scaleY);
     g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.getNumericFontOptions(8.0f * scaleY));
-    g.drawFittedText("DUCK // TRACK INSERT // VST3",
+    g.setFont(lookAndFeel.monoFont(10.5f * scaleY));
+    g.drawFittedText("DUCK // SIDECHAIN",
                      juce::Rectangle<int>(juce::roundToInt(15.0f * scaleX), juce::roundToInt(57.0f * scaleY),
-                                          juce::roundToInt(sidebarW - 32.0f * scaleX), juce::roundToInt(13.0f * scaleY)),
+                                          juce::roundToInt(sidebarW - 32.0f * scaleX), juce::roundToInt(14.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
     // Sidebar readouts: MODE & DEPTH
     static const char* kModeNames[3] = { "Sync", "Audio", "MIDI" };
     g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.getNumericFontOptions(11.5f * scaleY));
+    g.setFont(lookAndFeel.displayFont(10.5f * scaleY));
     g.drawText("MODE", juce::Rectangle<float>(12.0f * scaleX, 82.0f * scaleY, sidebarW - 24.0f * scaleX, 15.0f * scaleY),
                juce::Justification::centredLeft, false);
 
-    g.setFont(lookAndFeel.getHeavyFontOptions(22.5f * scaleY));
+    g.setFont(lookAndFeel.displayFont(18.0f * scaleY));
     g.drawFittedText(juce::String(kModeNames[juce::jlimit(0, 2, lastModeIdx)]),
                      juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(97.0f * scaleY),
                                           juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(27.0f * scaleY)),
                      juce::Justification::centredLeft, 1, 0.80f);
 
-    g.setFont(lookAndFeel.getNumericFontOptions(11.5f * scaleY));
+    g.setFont(lookAndFeel.displayFont(10.5f * scaleY));
     g.drawText("DEPTH", juce::Rectangle<float>(12.0f * scaleX, 136.0f * scaleY, sidebarW - 24.0f * scaleX, 15.0f * scaleY),
                juce::Justification::centredLeft, false);
 
-    g.setFont(lookAndFeel.getHeavyFontOptions(22.5f * scaleY));
+    g.setFont(lookAndFeel.displayFont(18.0f * scaleY));
     g.drawFittedText(juce::String(lastDepthVal, 1) + " %",
                      juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(151.0f * scaleY),
                                           juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(27.0f * scaleY)),
@@ -983,7 +1055,7 @@ void SDDuckAudioProcessorEditor::paint(juce::Graphics& g)
 
     // SC status line (updated by the timer).
     g.setColour(pal.textInverted);
-    g.setFont(lookAndFeel.getNumericFontOptions(11.5f * scaleY));
+    g.setFont(lookAndFeel.monoFont(11.5f * scaleY));
     g.drawFittedText(lastScText,
                      juce::Rectangle<int>(juce::roundToInt(12.0f * scaleX), juce::roundToInt(186.0f * scaleY),
                                           juce::roundToInt(sidebarW - 24.0f * scaleX), juce::roundToInt(15.0f * scaleY)),
@@ -993,16 +1065,18 @@ void SDDuckAudioProcessorEditor::paint(juce::Graphics& g)
     g.setColour(pal.textMain);
     g.fillRect(sidebarW, visH - 1.0f, static_cast<float>(getWidth()) - sidebarW, 1.5f);
 
-    const float ctrlX = sidebarW;
-    const float ctrlW = static_cast<float>(getWidth()) - sidebarW;
-    const float colW  = ctrlW / 3.0f;
+    const float ctrlX = L.ctrlX;
+    const float ctrlW = L.ctrlW;
+    const float colW  = L.colW;
 
     g.fillRect(ctrlX + colW - 0.75f, visH, 1.5f, static_cast<float>(getHeight()) - visH);
     g.fillRect(ctrlX + colW * 2.0f - 0.75f, visH, 1.5f, static_cast<float>(getHeight()) - visH);
 
-    // 4. Y2K Solid-band Section Headers (height 18px scaled)
-    const float bandH = 18.0f * scaleY;
-    const float bandY = visH + 6.0f * scaleY + 24.0f * scaleY + 6.0f * scaleY;
+    // 4. Y2K Section Headers: 45-degree chamfered bands, same shape as
+    // SD-EQ (height 18 px scaled). Column 2 uses mainAccent, the others
+    // use headerBandBg.
+    const float bandH = L.bandH;
+    const float bandY = L.bandY;
     const char* colTitles[3] = { "1. DUCKING", "2. DETECT", "3. OUTPUT" };
     for (int i = 0; i < 3; ++i)
     {
@@ -1010,14 +1084,19 @@ void SDDuckAudioProcessorEditor::paint(juce::Graphics& g)
                                                      bandY,
                                                      colW - 8.0f * scaleX,
                                                      bandH);
-        g.setColour(pal.headerBandBg);
-        g.fillRect(bandRect);
+        g.setColour(i == 1 ? pal.mainAccent : pal.headerBandBg);
+        drawChamferedRect(g, bandRect, 6.0f * scale);
 
         g.setColour(pal.textInverted);
-        g.setFont(lookAndFeel.getHeavyFontOptions(10.2f * scaleY));
+        g.setFont(lookAndFeel.displayFont(10.5f * scaleY));
         g.drawFittedText(colTitles[i], bandRect.reduced(6.0f * scaleX, 0.0f).toNearestInt(),
                          juce::Justification::centredLeft, 1, 0.80f);
     }
+
+    // Zone C decor (cached path): trigger guide trace + divider vias.
+    g.setColour(pal.borderLine);
+    g.strokePath(mainDecorStrokePath, juce::PathStrokeType(1.0f * scale));
+    g.fillPath(mainDecorFillPath);
 }
 
 void SDDuckAudioProcessorEditor::resized()
@@ -1027,11 +1106,12 @@ void SDDuckAudioProcessorEditor::resized()
 
     rebuildSidebarDecorPath();
 
-    const float scaleX = static_cast<float>(getWidth()) / static_cast<float>(kBaseWidth);
-    const float scaleY = static_cast<float>(getHeight()) / static_cast<float>(kBaseHeight);
+    const Layout L = computeLayout(getWidth(), getHeight());
+    const float scaleX = L.scaleX;
+    const float scaleY = L.scaleY;
 
-    const int sidebarW = juce::roundToInt(164.0f * scaleX);
-    const int visH     = juce::roundToInt(static_cast<float>(kVisHeight) * scaleY);
+    const int sidebarW = juce::roundToInt(L.sidebarW);
+    const int visH     = juce::roundToInt(L.visH);
 
     // Top-right Visualizer.
     visualizer.setBounds(sidebarW, 0, getWidth() - sidebarW, visH);
@@ -1040,16 +1120,13 @@ void SDDuckAudioProcessorEditor::resized()
     comboTimebase.setBounds(sidebarW + 8, visH - 26, 110, 20);
     lblMaxGr.setBounds(getWidth() - 130, visH - 26, 122, 20);
 
-    // Sidebar Theme buttons at bottom
-    const int btnW = juce::roundToInt(64.0f * scaleX);
-    const int btnH = juce::roundToInt(24.0f * scaleY);
-    const int btnY = getHeight() - btnH - juce::roundToInt(15.0f * scaleY);
-    btnThemeToggle.setBounds(juce::roundToInt(12.0f * scaleX), btnY, btnW, btnH);
-    btnColorTheme.setBounds(sidebarW - btnW - juce::roundToInt(12.0f * scaleX), btnY, btnW, btnH);
+    // A/B button over the visualizer's top-right corner. No theme buttons:
+    // the sidebar bottom is decor / empty space.
+    abBtn.setBounds(getWidth() - 40, 6, 32, 16);
 
     // Mode row: tabs + mode combo + SC status + MON (below the visualizer)
-    const int modeY = visH + juce::roundToInt(6.0f * scaleY);
-    const int modeH = juce::roundToInt(24.0f * scaleY);
+    const int modeY = juce::roundToInt(L.modeY);
+    const int modeH = juce::roundToInt(L.modeH);
     const int ctrlX = sidebarW;
     const int ctrlW = getWidth() - sidebarW;
     const int tabW = juce::roundToInt(52.0f * scaleX);
@@ -1068,15 +1145,15 @@ void SDDuckAudioProcessorEditor::resized()
     lblScStatus.setBounds(scStatusX, modeY, getWidth() - monW - gap - scStatusX, modeH);
 
     // Three sections below the mode row.
-    const int bandY = modeY + modeH + juce::roundToInt(6.0f * scaleY);
-    const int knobTop = bandY + juce::roundToInt(18.0f * scaleY) + juce::roundToInt(4.0f * scaleY);
+    const int bandY = juce::roundToInt(L.bandY);
+    const int knobTop = juce::roundToInt(L.knobTop);
     const int knobH = getHeight() - knobTop - juce::roundToInt(8.0f * scaleY);
     const int colW = ctrlW / 3;
 
     auto placeKnob = [this, scaleY](LabeledKnob& k, juce::Rectangle<int> cell)
     {
         const int lblH = juce::roundToInt(14.0f * scaleY);
-        k.label.setFont(lookAndFeel.getNumericFontOptions(juce::jmax(10.0f, 11.5f * scaleY)));
+        k.label.setFont(lookAndFeel.monoFont(juce::jmax(10.0f, 11.5f * scaleY)));
         k.label.setBounds(cell.removeFromTop(lblH));
         k.slider.setBounds(cell.reduced(0, juce::roundToInt(1.0f * scaleY)));
     };
@@ -1121,4 +1198,6 @@ void SDDuckAudioProcessorEditor::resized()
         placeButton(btnSplitToggle,   row2.removeFromLeft(halfW));
         placeButton(btnTargetChannel, row2);
     }
+
+    rebuildMainDecorPath();
 }

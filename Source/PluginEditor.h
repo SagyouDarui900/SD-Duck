@@ -7,29 +7,21 @@
 #include <functional>
 #include <vector>
 
-// SD-Verb と共通のパレットを使うテーマ色。旧 ThemeColors のメソッド名を残し、
-// 返値は sdduck::ColorPalette への対応表で決める。
+// Fixed Light / Orange palette (same as SD-EQ). The old ThemeColors method
+// names are kept so the visualizer and editor code below reads unchanged:
 //   bgMain / bgPanel / bgCanvas / bgControl -> baseBg
 //   bgHover / borderLight / gridLine -> subDecor
 //   borderDark / textPrimary / textSecondary / gridLabel / wavePost -> textMain
 //   borderFocus / accent / barFill / grLow -> mainAccent
-//   textDisabled -> textDisabled（専用色、白背景でも読めるコントラスト）
-//   wavePostFill -> postFill（グリッド線の subDecor と区別できる色）
-//   grMid / grHigh -> パレットの grMid / grHigh（テーマごとに選んだ色）
-//   statusWarn -> ライト 0xFFC03222 / ダーク 0xFFC94A38
+//   textDisabled -> textDisabled (dedicated colour, readable on white)
+//   wavePostFill -> postFill (distinguishable from the subDecor grid lines)
+//   grMid / grHigh -> palette grMid / grHigh (visualizer only)
+//   statusWarn -> light value 0xFFC03222
+// There is no theme switching. The processor still round-trips a saved
+// themeId in its state for old sessions, but the editor ignores it.
 struct ThemeColors
 {
-    sdduck::ThemeId themeId = sdduck::ThemeId::LightOrange;
-    sdduck::ColorPalette palette = sdduck::getPalette(themeId);
-
-    void setThemeId(sdduck::ThemeId id)
-    {
-        themeId = id;
-        palette = sdduck::getPalette(id);
-    }
-
-    bool isLight() const noexcept { return (static_cast<int>(themeId) & 1) == 0; }
-    bool isCyan() const noexcept  { return (static_cast<int>(themeId) & 2) != 0; }
+    sdduck::ColorPalette palette = sdduck::getPalette();
 
     juce::Colour bgMain() const       { return palette.baseBg; }
     juce::Colour bgPanel() const      { return palette.baseBg; }
@@ -51,13 +43,13 @@ struct ThemeColors
     juce::Colour grLow() const        { return palette.mainAccent; }
     juce::Colour grMid() const        { return palette.grMid; }
     juce::Colour grHigh() const       { return palette.grHigh; }
-    juce::Colour statusWarn() const   { return isLight() ? juce::Colour(0xFFC03222) : juce::Colour(0xFFC94A38); }
+    juce::Colour statusWarn() const   { return juce::Colour(0xFFC03222); }
 };
 
 namespace sdduck
 {
 
-// Rotary knob (SD-Verb's RetroSlider). Double-click resets to the
+// Rotary knob. Double-click resets to the
 // parameter default (handled by Slider); Alt+Click / Shift+
 // Double-click opens the text box; right-click is left for the host
 // context menu (mouseDown returns early on popup clicks).
@@ -74,7 +66,17 @@ public:
         if (e.mods.isPopupMenu())
             return;
 
+        // Shift held at drag start: 10x finer drag (250 -> 2500 px per
+        // full range). JUCE's rotary drag maps mouse travel from the
+        // drag start, so the sensitivity must be set before the drag.
+        setMouseDragSensitivity(e.mods.isShiftDown() ? 2500 : 250);
         juce::Slider::mouseDown(e);
+    }
+
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        setMouseDragSensitivity(e.mods.isShiftDown() ? 2500 : 250);
+        juce::Slider::mouseDrag(e);
     }
 
     void mouseDoubleClick(const juce::MouseEvent& e) override
@@ -89,6 +91,7 @@ public:
 
     void mouseUp(const juce::MouseEvent& e) override
     {
+        setMouseDragSensitivity(250);
         if (e.mods.isPopupMenu())
             return;
 
@@ -120,6 +123,7 @@ public:
 
 private:
     void rebuildBackgroundCache();
+    void rebuildCornerDecorPath();
     juce::Colour getGrColor(float grDb) const;
 
     SDDuckAudioProcessor& processor;
@@ -143,6 +147,10 @@ private:
     float peakHoldGrDb = 0.0f;
     int peakHoldFrames = 0;
     int timebaseIdx = 0; // 0: 1 Beat, 1: 2 Beats, 2: 1 Bar, 3: 500 ms, 4: 1000 ms
+
+    // Zone D corner decor, cached in resized() (see rebuildCornerDecorPath).
+    juce::Path cornerDecorPath;
+    juce::Path cornerViaPath;
 
     // 描画座標キャッシュ (ヒープ確保排除)
     struct PointCoord
@@ -188,9 +196,12 @@ private:
                    std::function<juce::String(double)> textFormatter = nullptr,
                    std::function<double(const juce::String&)> textParser = nullptr);
     void rebuildSidebarDecorPath();
+    void rebuildMainDecorPath();
 
     SDDuckAudioProcessor& audioProcessor;
-    ThemeColors currentTheme;
+    // Fixed Light / Orange theme (no switching). Named `theme` instead of
+    // the old `currentTheme` to make the fixed palette explicit.
+    ThemeColors theme;
     sdduck::RetroLookAndFeel lookAndFeel;
 
     // Visualizer (top-right, over the sidebar's right side)
@@ -210,9 +221,8 @@ private:
     juce::Label lblScStatus;
     juce::TextButton btnScListen { "MON" };
 
-    // Sidebar theme buttons (bottom of the sidebar)
-    juce::TextButton btnThemeToggle { "LIGHT" };
-    juce::TextButton btnColorTheme { "ORG" };
+    // A/B slot compare, over the visualizer's top-right corner.
+    juce::TextButton abBtn { "A" };
 
     // Knobs, in three sections:
     // 1. DUCKING: Depth / Attack / Hold / Release
@@ -226,10 +236,22 @@ private:
     juce::TextButton btnSplitToggle { "Split: OFF" };
     juce::TextButton btnTargetChannel { "Target: Stereo" };
 
-    // Cached Y2K honeycomb clusters & geometric vector decor (SD-Verb).
-    juce::Path sidebarDecorStrokePath;
-    juce::Path sidebarDecorFillPath;
-    juce::Path sidebarDecorSubFillPath;
+    // Cached SD-Duck decor paths, rebuilt in resized() only (see
+    // rebuildSidebarDecorPath / rebuildMainDecorPath):
+    //   sidebarFillWhitePath  - filled hexagons (textInverted)
+    //   sidebarStrokeWhitePath - main signal line + switch blade (1.8 px)
+    //   sidebarStrokeWhiteThinPath - control-node rings (1.2 px)
+    //   sidebarHexThickPath   - thick-outline hexagons (2.0 px)
+    //   sidebarStrokeSubPath  - trigger line + thin hex outlines (1.1 px)
+    //   mainDecorStrokePath   - Zone C guide trace + divider vias (1.0 px)
+    //   mainDecorFillPath     - Zone C via dots (filled)
+    juce::Path sidebarFillWhitePath;
+    juce::Path sidebarStrokeWhitePath;
+    juce::Path sidebarStrokeWhiteThinPath;
+    juce::Path sidebarHexThickPath;
+    juce::Path sidebarStrokeSubPath;
+    juce::Path mainDecorStrokePath;
+    juce::Path mainDecorFillPath;
 
     // Sidebar readout cache (updated by the timer, drawn by paint()).
     int lastModeIdx = 0;
