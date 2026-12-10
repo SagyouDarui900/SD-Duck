@@ -191,6 +191,8 @@ private:
 
     void timerCallback() override;
     void updateModeDependencies();
+    void mouseDown(const juce::MouseEvent& e) override;
+    void showAbMenu();
     void applyTheme();
     void setupKnob(LabeledKnob& knob, const juce::String& paramId, const juce::String& name,
                    std::function<juce::String(double)> textFormatter = nullptr,

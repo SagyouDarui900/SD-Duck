@@ -390,8 +390,8 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
     VisualPacket dummy;
     while (audioProcessor.getVisualFifo().pop(dummy)) {}
 
-    // No theme switching: the saved themeId (if any) is ignored and the
-    // fixed Light / Orange palette is always used.
+    // No theme switching: the fixed Light / Orange palette is always used
+    // (a themeId in an old session state is ignored on load).
     setLookAndFeel(&lookAndFeel);
 
     auto& apvts = audioProcessor.getAPVTS();
@@ -497,6 +497,13 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
         updateModeDependencies();
         repaint();
     };
+    // Sync the initial display with the processor's current slot, so the
+    // button does not fall back to "A" when the editor is reopened with
+    // Slot B selected. Right-click opens the copy menu (SD-Tune pattern).
+    abBtn.setButtonText(audioProcessor.isSlotBActive() ? "B" : "A");
+    abBtn.setToggleState(audioProcessor.isSlotBActive(), juce::dontSendNotification);
+    abBtn.setTooltip("A/B compare: click to switch slots, right-click to copy the current slot to the other");
+    abBtn.addMouseListener(this, false);
     addAndMakeVisible(abBtn);
 
     btnScListen.setClickingTogglesState(true);
@@ -644,8 +651,7 @@ void SDDuckAudioProcessorEditor::setupKnob(LabeledKnob& knob, const juce::String
 
 void SDDuckAudioProcessorEditor::applyTheme()
 {
-    // Fixed Light / Orange palette; there is no theme switching and the
-    // saved themeId is never written back.
+    // Fixed Light / Orange palette; there is no theme switching.
     const auto& pal = lookAndFeel.getCurrentPalette();
     for (auto* lbl : { &knobDepth.label, &knobAttack.label, &knobHold.label, &knobRelease.label,
                        &knobCurve.label, &knobThreshOrVel.label, &knobScHpf.label, &knobScLpf.label,
@@ -758,11 +764,38 @@ void SDDuckAudioProcessorEditor::updateModeDependencies()
     knobSplitFreq.slider.setEnabled(splitActive);
 }
 
+void SDDuckAudioProcessorEditor::mouseDown(const juce::MouseEvent& event)
+{
+    // Right-click on the A/B button opens the copy menu (the editor is
+    // registered as a mouse listener on abBtn; plain clicks still reach
+    // the button's own onClick). Same pattern as SD-Tune.
+    if (event.mods.isPopupMenu() && event.eventComponent == &abBtn)
+        showAbMenu();
+}
+
+void SDDuckAudioProcessorEditor::showAbMenu()
+{
+    juce::PopupMenu menu;
+    menu.setLookAndFeel(&lookAndFeel);
+    menu.addItem(1, audioProcessor.isSlotBActive() ? "Copy B -> A" : "Copy A -> B");
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&abBtn),
+                       [safeThis = juce::Component::SafePointer<SDDuckAudioProcessorEditor>(this)](int result)
+                       {
+                           if (safeThis != nullptr && result == 1)
+                               safeThis->audioProcessor.copyCurrentToOtherAB();
+                       });
+}
+
 void SDDuckAudioProcessorEditor::timerCallback()
 {
     visualizer.updateFromFifo();
 
     auto& apvts = audioProcessor.getAPVTS();
+
+    // A/B slot display (kept in sync on preset apply, state load and clicks)
+    const bool isSlotB = audioProcessor.isSlotBActive();
+    abBtn.setButtonText(isSlotB ? "B" : "A");
+    abBtn.setToggleState(isSlotB, juce::dontSendNotification);
 
     // APVTS と GUI コントロールの同期 (DAW オートメーション・プリセット切替対応)
     const int apvtsMode = static_cast<int>(*apvts.getRawParameterValue(SDDuckAudioProcessor::paramMode));
@@ -1120,9 +1153,15 @@ void SDDuckAudioProcessorEditor::resized()
     comboTimebase.setBounds(sidebarW + 8, visH - 26, 110, 20);
     lblMaxGr.setBounds(getWidth() - 130, visH - 26, 122, 20);
 
-    // A/B button over the visualizer's top-right corner. No theme buttons:
-    // the sidebar bottom is decor / empty space.
-    abBtn.setBounds(getWidth() - 40, 6, 32, 16);
+    // A/B button over the visualizer's top-right corner, shifted left so it
+    // clears the Zone D corner decor (chamfer line at visualizer-local
+    // x w-12..w-2 and via at w-16, y=16): the right edge sits 24*scaleX px
+    // from the window's right edge, 6.5 px clear of the via at scale 1.
+    // No theme buttons: the sidebar bottom is decor / empty space.
+    const int abW = juce::roundToInt(32.0f * scaleX);
+    const int abH = juce::roundToInt(16.0f * scaleY);
+    abBtn.setBounds(getWidth() - juce::roundToInt(24.0f * scaleX) - abW,
+                    juce::roundToInt(6.0f * scaleY), abW, abH);
 
     // Mode row: tabs + mode combo + SC status + MON (below the visualizer)
     const int modeY = juce::roundToInt(L.modeY);

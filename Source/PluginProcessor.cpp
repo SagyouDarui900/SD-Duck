@@ -525,7 +525,6 @@ juce::AudioProcessorEditor* SDDuckAudioProcessor::createEditor()
 void SDDuckAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
-    state.setProperty("themeId", savedThemeId.load(std::memory_order_relaxed), nullptr);
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     copyXmlToBinary(*xml, destData);
 }
@@ -535,13 +534,15 @@ void SDDuckAudioProcessor::setStateInformation(const void* data, int sizeInBytes
     std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
     if (xmlState != nullptr && xmlState->hasTagName(apvts.state.getType()))
     {
+        // themeId / isLightTheme from old sessions are ignored (theme
+        // selection was removed); they must not fail loading.
         auto tree = juce::ValueTree::fromXml(*xmlState);
-        if (tree.hasProperty("themeId"))
-            setSavedThemeId(static_cast<int>(tree.getProperty("themeId")));
-        else if (tree.hasProperty("isLightTheme"))
-            setSavedThemeId(static_cast<bool>(tree.getProperty("isLightTheme")) ? 0 : 1);
-
         apvts.replaceState(tree);
+
+        // A/B slot state belongs to the previous session; reset it so the
+        // A/B button cannot switch back to a stale state after loading.
+        otherSlotState = juce::ValueTree();
+        slotBActive = false;
     }
 }
 

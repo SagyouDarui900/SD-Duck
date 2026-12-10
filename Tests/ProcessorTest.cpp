@@ -1,6 +1,7 @@
 // SD-Duck processor end-to-end tests (JUCE console app + CTest).
-// Covers: state save/restore (parameters + theme), legacy isLightTheme
-// state compatibility, non-finite input guard in processBlock.
+// Covers: state save/restore (parameters), legacy theme properties in
+// old session states (ignored on load), non-finite input guard in
+// processBlock.
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <cmath>
 #include <cstdlib>
@@ -59,7 +60,6 @@ void testStateSaveRestore()
     setParam(proc, "split_enabled", 1.0f);
     setParam(proc, "split_freq", 200.0f);
     setParam(proc, "mix", 75.0f);
-    proc.setSavedThemeId(3); // DarkCyan
 
     juce::MemoryBlock state;
     proc.getStateInformation(state);
@@ -76,32 +76,43 @@ void testStateSaveRestore()
     checkNear(getPlain(proc2, "split_enabled"), 1.0f, 0.01f, "split_enabled restore");
     checkNear(getPlain(proc2, "split_freq"), 200.0f, 0.5f, "split_freq restore");
     checkNear(getPlain(proc2, "mix"), 75.0f, 0.1f, "mix restore");
-    CHECK(proc2.getSavedThemeId() == 3);
 
-    // A fresh processor has the default theme (LightOrange = 0, v0.4.0)
-    SDDuckAudioProcessor proc3;
-    CHECK(proc3.getSavedThemeId() == 0);
+    // A/B slot state is reset on state load: after loading, the A/B button
+    // must not switch back to the pre-load session state.
+    proc2.toggleAB();
+    CHECK(proc2.isSlotBActive());
+    proc2.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    CHECK(!proc2.isSlotBActive());
 
-    std::cout << "  [OK] state save/restore (parameters + theme)\n";
+    std::cout << "  [OK] state save/restore (parameters)\n";
 }
 
 void testLegacyThemeProperty()
 {
+    // Old sessions may carry a themeId or isLightTheme property (theme
+    // selection was removed in the SD-EQ standard unification). Loading
+    // such a state must still restore the parameters and must not fail;
+    // the theme properties are simply ignored.
     SDDuckAudioProcessor proc;
     proc.prepareToPlay(kSampleRate, 512);
 
-    // Build a state in the old format: no themeId, isLightTheme instead
+    setParam(proc, "mode", 1.0f); // Audio
+    setParam(proc, "depth", 50.0f);
+
+    // State carrying a themeId property (old format)
     auto state = proc.getAPVTS().copyState();
-    state.removeProperty("themeId", nullptr);
-    state.setProperty("isLightTheme", true, nullptr);
+    state.setProperty("themeId", 3, nullptr);
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     juce::MemoryBlock block;
     juce::AudioProcessor::copyXmlToBinary(*xml, block);
 
     SDDuckAudioProcessor proc2;
     proc2.setStateInformation(block.getData(), static_cast<int>(block.getSize()));
-    CHECK(proc2.getSavedThemeId() == 0); // LightOrange
+    checkNear(getPlain(proc2, "mode"), 1.0f, 0.01f, "mode restore with legacy themeId");
+    checkNear(getPlain(proc2, "depth"), 50.0f, 0.1f, "depth restore with legacy themeId");
 
+    // Even older format: no themeId, isLightTheme instead
+    state.removeProperty("themeId", nullptr);
     state.setProperty("isLightTheme", false, nullptr);
     xml = std::unique_ptr<juce::XmlElement>(state.createXml());
     block.reset();
@@ -109,9 +120,10 @@ void testLegacyThemeProperty()
 
     SDDuckAudioProcessor proc3;
     proc3.setStateInformation(block.getData(), static_cast<int>(block.getSize()));
-    CHECK(proc3.getSavedThemeId() == 1); // DarkOrange
+    checkNear(getPlain(proc3, "mode"), 1.0f, 0.01f, "mode restore with legacy isLightTheme");
+    checkNear(getPlain(proc3, "depth"), 50.0f, 0.1f, "depth restore with legacy isLightTheme");
 
-    std::cout << "  [OK] legacy isLightTheme state compatibility\n";
+    std::cout << "  [OK] legacy theme properties ignored on state load\n";
 }
 
 void testNonFiniteInputGuard()
@@ -341,7 +353,6 @@ void testEditorStateRestore()
     proc.prepareToPlay(kSampleRate, 512);
     setParam(proc, "mode", 1.0f); // Audio
     setParam(proc, "depth", 50.0f);
-    proc.setSavedThemeId(3); // DarkCyan
     juce::MemoryBlock savedState;
     proc.getStateInformation(savedState);
 
@@ -350,7 +361,6 @@ void testEditorStateRestore()
     auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc2.createEditor());
     CHECK(editor != nullptr);
     proc2.setStateInformation(savedState.getData(), static_cast<int>(savedState.getSize()));
-    CHECK(proc2.getSavedThemeId() == 3);
     checkNear(getPlain(proc2, "mode"), 1.0f, 0.01f, "mode restore with open editor");
     checkNear(getPlain(proc2, "depth"), 50.0f, 0.1f, "depth restore with open editor");
     editor.reset();
