@@ -95,10 +95,22 @@ DAW の再生位置同期、外部サイドチェイン音声、および MIDI �
 
 ### インストール
 
+#### インストーラー版（推奨）
+
+1. リリースページから `SD-Duck-<バージョン>-win64-setup.exe` をダウンロードして実行します。`SD-Duck.vst3` は次のディレクトリに配置されます。
+   ```text
+   C:\Program Files\Common Files\VST3\SD-Audio\SD-Duck.vst3
+   ```
+   Windows SmartScreen の警告が表示された場合は、「詳細情報」を選択してから「実行」を選択します。
+2. DAW を起動し、VST3 プラグインの再スキャンを実行します。
+
+#### ZIP 版（手動配置）
+
 1. リリースページから取得、またはビルドした `SD-Duck.vst3` フォルダを次のディレクトリに配置します。
    ```text
    C:\Program Files\Common Files\VST3\SD-Duck.vst3
    ```
+   `C:\Program Files\Common Files\VST3\SD-Audio\` サブフォルダに配置しても構いません。
 2. DAW を起動し、VST3 プラグインの再スキャンを実行します。
 
 ### ビルド手順（Windows x64）

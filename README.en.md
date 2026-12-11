@@ -95,10 +95,22 @@ All parameters support DAW automation and project saving.
 
 ### Installation
 
+#### Installer (recommended)
+
+1. Download `SD-Duck-<version>-win64-setup.exe` from the Releases page and run it. `SD-Duck.vst3` is placed in the following directory.
+   ```text
+   C:\Program Files\Common Files\VST3\SD-Audio\SD-Duck.vst3
+   ```
+   If Windows SmartScreen shows a warning, select "More info" and then "Run anyway".
+2. Start the DAW and rescan VST3 plug-ins.
+
+#### ZIP (manual placement)
+
 1. Place the `SD-Duck.vst3` folder obtained from the Releases page, or built locally, in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Duck.vst3
    ```
+   The `C:\Program Files\Common Files\VST3\SD-Audio\` subfolder can also be used.
 2. Start the DAW and rescan VST3 plug-ins.
 
 ### Build steps (Windows x64)
