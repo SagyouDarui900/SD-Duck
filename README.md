@@ -107,8 +107,8 @@ DAW の再生位置同期、外部サイドチェイン音声、および MIDI �
 
 ```powershell
 # 1. リポジトリを取得
-git clone https://github.com/SagyouDarui900/sd-duck-vst3.git
-cd sd-duck-vst3
+git clone https://github.com/SagyouDarui900/SD-Duck.git
+cd SD-Duck
 
 # 2. CMake 構成
 cmake -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
@@ -132,7 +132,7 @@ ctest --test-dir build -C Release --output-on-failure
 ## ディレクトリ構成
 
 ```text
-sd-duck-vst3/
+SD-Duck/
 ├── .github/workflows/
 │   └── build.yml            # Windows ビルド・テスト・リリース用ワークフロー
 ├── CMakeLists.txt

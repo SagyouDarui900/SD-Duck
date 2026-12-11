@@ -107,8 +107,8 @@ Requirements: Windows 10 / 11 (x64), CMake 3.22 or later, Visual Studio 2022 (De
 
 ```powershell
 # 1. Clone the repository
-git clone https://github.com/SagyouDarui900/sd-duck-vst3.git
-cd sd-duck-vst3
+git clone https://github.com/SagyouDarui900/SD-Duck.git
+cd SD-Duck
 
 # 2. Configure with CMake
 cmake -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
@@ -132,7 +132,7 @@ ctest --test-dir build -C Release --output-on-failure
 ## Directory Structure
 
 ```text
-sd-duck-vst3/
+SD-Duck/
 ├── .github/workflows/
 │   └── build.yml            # Windows build, test, and release workflow
 ├── CMakeLists.txt
