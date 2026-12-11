@@ -239,18 +239,25 @@ private:
     juce::TextButton btnTargetChannel { "Target: Stereo" };
 
     // Cached SD-Duck decor paths, rebuilt in resized() only (see
-    // rebuildSidebarDecorPath / rebuildMainDecorPath):
-    //   sidebarFillWhitePath  - filled hexagons (textInverted)
-    //   sidebarStrokeWhitePath - main signal line + switch blade (1.8 px)
-    //   sidebarStrokeWhiteThinPath - control-node rings (1.2 px)
-    //   sidebarHexThickPath   - thick-outline hexagons (2.0 px)
-    //   sidebarStrokeSubPath  - trigger line + thin hex outlines (1.1 px)
-    //   mainDecorStrokePath   - Zone C guide trace + divider vias (1.0 px)
+    // rebuildSidebarDecorPath / rebuildMainDecorPath). Line widths are
+    // quantised to 1.0 / 1.5 / 2.0 px (times the uniform scale):
+    //   sidebarFillDarkPath   - headerBandBg-filled honeycomb cells
+    //   sidebarFillWhitePath  - textInverted fills (Zone A core, node centre)
+    //   sidebarFillSubPath    - subDecor-filled honeycomb cell
+    //   sidebarStrokeWhitePath - 2.0 px textInverted main frame + main line
+    //   sidebarStrokeWhiteThinPath - 1.0 px textInverted aux lines + gussets
+    //   sidebarHexThickPath   - 2.0 px textInverted honeycomb cell outlines
+    //   sidebarNodePath       - 1.5 px textInverted control-node rings
+    //   sidebarStrokeSubPath  - 1.0 px subDecor trigger line + Zone A hexagon
+    //   mainDecorStrokePath   - Zone C gutter trace (1.0 px)
     //   mainDecorFillPath     - Zone C via dots (filled)
+    juce::Path sidebarFillDarkPath;
     juce::Path sidebarFillWhitePath;
+    juce::Path sidebarFillSubPath;
     juce::Path sidebarStrokeWhitePath;
     juce::Path sidebarStrokeWhiteThinPath;
     juce::Path sidebarHexThickPath;
+    juce::Path sidebarNodePath;
     juce::Path sidebarStrokeSubPath;
     juce::Path mainDecorStrokePath;
     juce::Path mainDecorFillPath;

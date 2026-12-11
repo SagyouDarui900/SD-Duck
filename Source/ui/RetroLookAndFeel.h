@@ -59,6 +59,62 @@ inline void addHexagonToPath(juce::Path& path, float cx, float cy, float radius)
     path.closeSubPath();
 }
 
+// ---------------------------------------------------------------------------
+// Shared decor helpers (SD-Series decoration density / line-quality rules).
+// All decor coordinates and line widths use the uniform scale
+// sc = min(scaleX, scaleY) so 45-degree lines and hexagons never distort.
+// ---------------------------------------------------------------------------
+
+// Vertex shift for a parallel trace turning from horizontal/vertical into
+// a 45-degree segment: tan(22.5 deg) = sqrt(2) - 1. Using 0.5 * off would
+// make the perpendicular spacing wider on the diagonal than elsewhere.
+inline constexpr float kTan22_5 = 0.41421356f;
+
+// Pixel snapping for horizontal/vertical lines: a 1 px line sits on a pixel
+// centre (+0.5), a 2 px line on a pixel boundary (integer), so the stroke
+// does not split across two pixel rows/columns.
+inline float snapOdd(float v)  { return std::round(v) + 0.5f; }
+inline float snapEven(float v) { return std::round(v); }
+
+// Corner gusset: right triangle with a 45-degree hypotenuse, drawn as a
+// double outline (outer triangle plus a similar triangle offset 3 px
+// toward the corner). (cx, cy) is the right-angle corner; dirX/dirY are
+// the leg directions (+1/-1); leg is the leg length in scaled pixels.
+inline void addGussetToPath(juce::Path& path, float cx, float cy,
+                            float dirX, float dirY, float leg, float sc)
+{
+    path.startNewSubPath(cx, cy);
+    path.lineTo(cx + dirX * leg, cy);
+    path.lineTo(cx, cy + dirY * leg);
+    path.closeSubPath();
+
+    const float inset = 3.0f * sc;
+    const float innerLeg = leg - inset * 2.0f;
+    if (innerLeg > 0.0f)
+    {
+        path.startNewSubPath(cx + dirX * inset, cy + dirY * inset);
+        path.lineTo(cx + dirX * (inset + innerLeg), cy + dirY * inset);
+        path.lineTo(cx + dirX * inset, cy + dirY * (inset + innerLeg));
+        path.closeSubPath();
+    }
+}
+
+// Stepped fade via array: 4 ring vias in a vertical column, outer diameter
+// 6.5 px, stroke 1.5 px, centre spacing 10 px, alpha stepping down
+// 1.00 / 0.72 / 0.45 / 0.22 from the top. Coordinates are already scaled.
+inline void drawFadeViaArray(juce::Graphics& g, float cx, float cyTop,
+                             juce::Colour colour, float sc)
+{
+    const float alphas[4] = { 1.00f, 0.72f, 0.45f, 0.22f };
+    const float r = 3.25f * sc;
+    for (int i = 0; i < 4; ++i)
+    {
+        const float cy = cyTop + static_cast<float>(i) * 10.0f * sc;
+        g.setColour(colour.withAlpha(alphas[i]));
+        g.drawEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f, 1.5f * sc);
+    }
+}
+
 /**
  * Y2K high-contrast opaque vector LookAndFeel, same drawing rules as
  * SD-EQ v1.1.3:
@@ -88,6 +144,12 @@ public:
     }
 
     const ColorPalette& getCurrentPalette() const noexcept { return palette; }
+
+    // Uniform editor scale (min(scaleX, scaleY)), set by the editor in
+    // resized(). Button/combo dimensions that must not grow with the
+    // control height are expressed through this scale.
+    void setUiScale(float newScale) noexcept { uiScale = newScale; }
+    float getUiScale() const noexcept { return uiScale; }
 
     juce::Font displayFont(float height) const
     {
@@ -162,7 +224,12 @@ public:
     {
         const auto& p = palette;
         auto bounds = b.getLocalBounds().toFloat().reduced(0.8f);
-        const float rad = bounds.getHeight() * 0.25f;
+        // Cap the corner radius by width as well as height so tall, narrow
+        // buttons keep a rounded-rectangle shape instead of collapsing
+        // into an ellipse.
+        const float rad = juce::jmin(5.0f * uiScale,
+                                     bounds.getWidth() * 0.25f,
+                                     bounds.getHeight() * 0.45f);
         const bool on = b.getToggleState();
         const bool isDark = b.getProperties().getWithDefault("darkStyle", false);
         const juce::Colour accent = isDark ? p.textMain : p.mainAccent;
@@ -182,20 +249,26 @@ public:
         const auto& p = palette;
         const bool on = b.getToggleState();
         g.setColour(!b.isEnabled() ? p.borderLine : on ? p.textInverted : p.textMain);
-        const float fs = std::max(10.0f, b.getHeight() * 0.58f);
+        // Cap the font size so tall buttons (Split / Target cells) do not
+        // get oversized text that is then truncated with "...".
+        const float fs = juce::jlimit(10.0f, 14.0f * uiScale,
+                                      static_cast<float>(b.getHeight()) * 0.52f);
         g.setFont(monoFont(fs));
-        g.drawFittedText(b.getButtonText(), b.getLocalBounds().reduced(3, 1), juce::Justification::centred, 1);
+        g.drawFittedText(b.getButtonText(), b.getLocalBounds().reduced(3, 1),
+                         juce::Justification::centred, 1, 0.65f);
     }
 
     void drawComboBox(juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox&) override
     {
         const auto& p = palette;
         auto bounds = juce::Rectangle<float>(0.8f, 0.8f, w - 1.6f, h - 1.6f);
-        const float rad = h * 0.28f;
+        // Same border weight as the buttons (1.4 px at scale 1); the old
+        // h * 0.08f made the combo outline visibly heavier.
+        const float rad = std::min(5.0f * uiScale, h * 0.28f);
         g.setColour(p.baseBg);
         g.fillRoundedRectangle(bounds, rad);
         g.setColour(p.textMain);
-        g.drawRoundedRectangle(bounds, rad, h * 0.08f);
+        g.drawRoundedRectangle(bounds, rad, 1.4f * uiScale);
 
         juce::Path arrow;
         const float ax = w - h * 0.625f, ay = h * 0.5f;
@@ -207,6 +280,7 @@ public:
 private:
     juce::Typeface::Ptr displayTypeface, monoTypeface;
     ColorPalette palette = getPalette();
+    float uiScale = 1.0f;
 };
 
 } // namespace sdduck
