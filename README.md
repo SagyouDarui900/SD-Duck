@@ -1,11 +1,13 @@
 # SD-Duck
 
+[日本語](README.md) | [English](README.en.md)
+
 DAW の再生位置同期、外部サイドチェイン音声、および MIDI ノートオンの 3 方式に対応した 64-bit VST3 ダッキングプラグインです。周波数帯域分割処理、Mid 成分のみへの適用、およびゲインリダクション波形の視覚表示機能を備えています。
 
 - **フォーマット**: VST3 (64-bit)
 - **対応 OS**: Windows 10 / Windows 11 (x64)
 - **フレームワーク**: JUCE 8 (C++20)
-- **バージョン**: 0.4.0
+- **バージョン**: 0.4.1
 - **ライセンス**: GNU General Public License v3.0 (GPLv3)
 
 ## 主な機能
@@ -21,10 +23,13 @@ DAW の再生位置同期、外部サイドチェイン音声、および MIDI �
 - **ゼロレイテンシとノイズ防止**
   - 先読み処理を行わないため、プラグイン遅延（PDC）は `0` サンプルです。
   - 算出したゲイン係数に時定数 `1.0 ms` のワンポールローパススムージングを適用し、急峻なアタックや周期リセット時のクリックノイズを防止します。
-- **差分波形ビジュアライザと 4 テーマ UI**
+- **差分波形ビジュアライザと固定パレット UI**
   - 処理後の残存波形（Post-Duck）と減衰した差分領域を色分けして描画し、`0 dB〜-24 dB` のゲインリダクション曲線およびピークホールド付き `Max GR` 値を表示します。
   - サイドチェイン入力の受信状態（`SC: ACTIVE` / `SC: NO SIGNAL` / `SC: READY`）をリアルタイムで表示します。
-  - 再生停止かつ無音（`-80 dB` 以下）が 1 秒継続すると描画更新を休止します。カラーテーマは `LIGHT / DARK` × `ORG / CYN` の 4 種類を切り替えられます。
+  - 再生停止かつ無音（`-80 dB` 以下）が 1 秒継続すると描画更新を休止します。
+  - UI は Light / Orange 固定パレットです。配色は白背景（`#FFFFFF`）、サイドバー（`#FF9800`）、アクセント（`#FF8C00`）で、テーマ切替はありません。表示フォントは Audiowide と Share Tech Mono です。
+- **A/B スロット比較**
+  - ビジュアライザ右上の `A` / `B` ボタンで、2 つの設定スロットを切り替えます。クリックでスロットを切り替え、右クリックで現在のスロットをもう一方のスロットへコピーします。スロットの切り替えはホストへのオートメーション通知を行いません。
 
 ## 用語説明
 
@@ -34,6 +39,7 @@ DAW の再生位置同期、外部サイドチェイン音声、および MIDI �
 - **ヒステリシス (Hysteresis)**: トリガーがオンになる閾値とオフになる閾値に差を設け、境界付近での連続的な誤動作（チャタリング）を防ぐ仕組みです。
 - **Linkwitz-Riley フィルタ**: 帯域分割後の低域と高域を再合成した際、クロスオーバー周波数付近の振幅応答が平坦になるフィルタ設計です。
 - **Mid / Side (M-S) 処理**: ステレオ信号を中央定位成分（Mid）と左右広がり成分（Side）に変換し、特定の成分だけを加工する手法です。
+- **A/B スロット**: 現在のパラメータ設定と、もう一方の設定を保持する 2 つの保存領域です。ボタンの切り替えで 2 つの設定を比較します。
 
 ## 操作方法
 
@@ -48,7 +54,9 @@ DAW の再生位置同期、外部サイドチェイン音声、および MIDI �
 | ドラッグ・マウスホイール | パラメータ値の変更 |
 | ダブルクリック | パラメータを初期値へ戻す |
 | `Alt` + クリック / `Shift` + ダブルクリック | 数値のキーボード入力 |
-| `LIGHT` / `DARK`、`ORG` / `CYN` ボタン | カラーテーマの切り替え |
+| `Shift` + ドラッグ | パラメータ値の微調整 |
+| ビジュアライザ右上の `A` / `B` ボタンのクリック | A/B スロットの切り替え |
+| ビジュアライザ右上の `A` / `B` ボタンの右クリック | 現在のスロットをもう一方のスロットへコピー（`Copy A -> B` / `Copy B -> A`） |
 | ウィンドウ右下隅のドラッグ | アスペクト比（`720:560`）を保持したリサイズ |
 
 ### REAPER でのサイドチェイン設定手順（`Audio` モード）
@@ -125,10 +133,14 @@ ctest --test-dir build -C Release --output-on-failure
 
 ```text
 sd-duck-vst3/
+├── .github/workflows/
+│   └── build.yml            # Windows ビルド・テスト・リリース用ワークフロー
 ├── CMakeLists.txt
 ├── LICENSE
+├── README.md                # 日本語
+├── README.en.md             # 英語
 ├── Resources/
-│   └── Fonts/               # Encode Sans Expanded, Chakra Petch (SIL OFL 1.1)
+│   └── Fonts/               # Audiowide, Share Tech Mono (SIL OFL 1.1)
 ├── Source/
 │   ├── BiquadFilter.h
 │   ├── CrossoverFilter.h
@@ -145,6 +157,6 @@ sd-duck-vst3/
 
 ## ライセンス
 
-- **本体ソースコード**: [GNU General Public License v3.0](https://www.google.com/search?q=LICENSE)
-- **組み込みフォント** (`Encode Sans Expanded`, `Chakra Petch`): SIL Open Font License 1.1（`Resources/Fonts/OFL.txt`, `Resources/Fonts/ChakraPetch-OFL.txt`）
-- **JUCE 8**: [JUCE ライセンス条項](https://www.google.com/search?q=https%3A%2F%2Fjuce.com%2Fjuce-8-licence%2F) に準拠
+- **本体ソースコード**: [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html)
+- **組み込みフォント** (`Audiowide`, `Share Tech Mono`): SIL Open Font License 1.1（`Resources/Fonts/Audiowide-OFL.txt`, `Resources/Fonts/ShareTechMono-OFL.txt`）
+- **JUCE 8**: [JUCE ライセンス条項](https://juce.com/juce-8-licence/) に準拠
