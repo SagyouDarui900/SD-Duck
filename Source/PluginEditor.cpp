@@ -519,10 +519,6 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
     };
     addAndMakeVisible(comboMidiNote);
 
-    lblScStatus.setFont(lookAndFeel.monoFont(11.0f));
-    lblScStatus.setText("SC: READY", juce::dontSendNotification);
-    addAndMakeVisible(lblScStatus);
-
     // A/B slot compare (same pattern as SD-EQ). The button sits over the
     // visualizer's top-right corner; the slot is swapped with no
     // automation notification (see SDDuckAudioProcessor::toggleAB).
@@ -881,7 +877,6 @@ void SDDuckAudioProcessorEditor::timerCallback()
     btnScListen.setToggleState(scListen, juce::dontSendNotification);
 
     juce::String scText;
-    juce::Colour scColour = theme.textSecondary();
     if (mode == 1) // Audioモード
     {
         const bool scActive = audioProcessor.getIsSidechainActive();
@@ -893,12 +888,10 @@ void SDDuckAudioProcessorEditor::timerCallback()
             std::ostringstream scSs;
             scSs << "SC: ACTIVE (" << std::fixed << std::setprecision(1) << scPeak << " dB)";
             scText = juce::String(scSs.str());
-            scColour = theme.accent();
         }
         else
         {
             scText = "SC: NO SIGNAL";
-            scColour = theme.statusWarn();
         }
     }
     else
@@ -907,8 +900,6 @@ void SDDuckAudioProcessorEditor::timerCallback()
     }
     if (scText != lastScText)
         lastScText = scText;
-    lblScStatus.setText(scText, juce::dontSendNotification);
-    lblScStatus.setColour(juce::Label::textColourId, scColour);
 
     const int currentTarget = static_cast<int>(*apvts.getRawParameterValue(SDDuckAudioProcessor::paramChannelMode));
     btnTargetChannel.setButtonText(currentTarget == 0 ? "Target: Stereo" : "Target: Mid Only");
@@ -1253,8 +1244,9 @@ void SDDuckAudioProcessorEditor::paint(juce::Graphics& g)
     const float ctrlW = L.ctrlW;
     const float colW  = L.colW;
 
-    g.fillRect(ctrlX + colW - 0.75f, visH, 1.5f, static_cast<float>(getHeight()) - visH);
-    g.fillRect(ctrlX + colW * 2.0f - 0.75f, visH, 1.5f, static_cast<float>(getHeight()) - visH);
+    const float divY = L.bandY;
+    g.fillRect(ctrlX + colW - 0.75f, divY, 1.5f, static_cast<float>(getHeight()) - divY);
+    g.fillRect(ctrlX + colW * 2.0f - 0.75f, divY, 1.5f, static_cast<float>(getHeight()) - divY);
 
     // 4. Y2K Section Headers: 45-degree chamfered bands, same shape as
     // SD-EQ (height 18 px scaled). Column 2 uses mainAccent, the others
@@ -1305,8 +1297,14 @@ void SDDuckAudioProcessorEditor::resized()
     visualizer.setBounds(sidebarW, 0, getWidth() - sidebarW, visH);
 
     // Timebase combo + Max GR label over the visualizer's bottom strip.
-    comboTimebase.setBounds(sidebarW + 8, visH - 26, 110, 20);
-    lblMaxGr.setBounds(getWidth() - 130, visH - 26, 122, 20);
+    comboTimebase.setBounds(sidebarW + juce::roundToInt(8.0f * scaleX),
+                            visH - juce::roundToInt(26.0f * scaleY),
+                            juce::roundToInt(110.0f * scaleX),
+                            juce::roundToInt(20.0f * scaleY));
+    lblMaxGr.setBounds(getWidth() - juce::roundToInt(130.0f * scaleX),
+                       visH - juce::roundToInt(26.0f * scaleY),
+                       juce::roundToInt(122.0f * scaleX),
+                       juce::roundToInt(20.0f * scaleY));
 
     // A/B button over the visualizer's top-right corner, shifted left so it
     // clears the Zone D corner decor (chamfer line at visualizer-local
@@ -1318,25 +1316,29 @@ void SDDuckAudioProcessorEditor::resized()
     abBtn.setBounds(getWidth() - juce::roundToInt(24.0f * scaleX) - abW,
                     juce::roundToInt(6.0f * scaleY), abW, abH);
 
-    // Mode row: tabs + mode combo + SC status + MON (below the visualizer)
+    // Mode row: tabs + mode combo + MON (below the visualizer). The SC
+    // status text lives in the sidebar only, so the mode combo takes the
+    // width the old status label used. Left/right edges use the same
+    // 4 px inset as the section header bands below.
     const int modeY = juce::roundToInt(L.modeY);
     const int modeH = juce::roundToInt(L.modeH);
     const int ctrlX = sidebarW;
     const int ctrlW = getWidth() - sidebarW;
+    const int inset = juce::roundToInt(4.0f * scaleX);
     const int tabW = juce::roundToInt(52.0f * scaleX);
-    const int comboW = juce::roundToInt(140.0f * scaleX);
     const int monW = juce::roundToInt(45.0f * scaleX);
     const int gap = juce::roundToInt(4.0f * scaleX);
-    btnModeSync.setBounds(ctrlX, modeY, tabW, modeH);
-    btnModeAudio.setBounds(ctrlX + tabW, modeY, tabW, modeH);
-    btnModeMidi.setBounds(ctrlX + tabW * 2, modeY, tabW, modeH);
-    const int modeComboX = ctrlX + tabW * 3 + gap;
+    const int tabsX = ctrlX + inset;
+    btnModeSync.setBounds(tabsX, modeY, tabW, modeH);
+    btnModeAudio.setBounds(tabsX + tabW, modeY, tabW, modeH);
+    btnModeMidi.setBounds(tabsX + tabW * 2, modeY, tabW, modeH);
+    const int modeComboX = tabsX + tabW * 3 + gap;
+    const int monX = getWidth() - inset - monW;
+    const int comboW = juce::jmax(0, monX - gap - modeComboX);
     comboSyncRate.setBounds(modeComboX, modeY, comboW, modeH);
     comboScDetect.setBounds(modeComboX, modeY, comboW, modeH);
     comboMidiNote.setBounds(modeComboX, modeY, comboW, modeH);
-    btnScListen.setBounds(getWidth() - monW, modeY, monW, modeH);
-    const int scStatusX = modeComboX + comboW + gap;
-    lblScStatus.setBounds(scStatusX, modeY, getWidth() - monW - gap - scStatusX, modeH);
+    btnScListen.setBounds(monX, modeY, monW, modeH);
 
     // Three sections below the mode row.
     const int bandY = juce::roundToInt(L.bandY);
@@ -1352,9 +1354,13 @@ void SDDuckAudioProcessorEditor::resized()
         k.slider.setBounds(cell.reduced(0, juce::roundToInt(1.0f * scaleY)));
     };
 
-    auto placeButton = [](juce::TextButton& btn, juce::Rectangle<int> cell)
+    auto placeButton = [scaleX, scaleY](juce::TextButton& btn, juce::Rectangle<int> cell)
     {
-        btn.setBounds(cell.reduced(4, juce::roundToInt(cell.getHeight() * 0.28f)));
+        const int btnH = juce::roundToInt(26.0f * scaleY);
+        const int padX = juce::roundToInt(4.0f * scaleX);
+        const int yOff = juce::jmax(0, (cell.getHeight() - btnH) / 2);
+        btn.setBounds(cell.getX() + padX, cell.getY() + yOff,
+                      cell.getWidth() - padX * 2, btnH);
     };
 
     // Vertical gap between the knob rows: without it the upper row's value

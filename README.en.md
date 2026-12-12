@@ -7,7 +7,7 @@ A 64-bit VST3 ducking plug-in that supports three trigger methods: DAW playback 
 - **Format**: VST3 (64-bit)
 - **Supported OS**: Windows 10 / Windows 11 (x64)
 - **Framework**: JUCE 8 (C++20)
-- **Version**: 0.4.4
+- **Version**: 0.4.5
 - **License**: GNU General Public License v3.0 (GPLv3)
 
 ## Features

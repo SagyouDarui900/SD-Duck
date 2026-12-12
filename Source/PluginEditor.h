@@ -211,7 +211,8 @@ private:
     juce::ComboBox comboTimebase;
     juce::Label lblMaxGr;
 
-    // Mode row (below the visualizer): mode tabs + mode combo + SC status + MON
+    // Mode row (below the visualizer): mode tabs + mode combo + MON.
+    // The SC status text is shown in the sidebar only.
     juce::TextButton btnModeSync { "SYNC" };
     juce::TextButton btnModeAudio { "AUDIO" };
     juce::TextButton btnModeMidi { "MIDI" };
@@ -220,7 +221,6 @@ private:
     juce::ComboBox comboScDetect;
     juce::ComboBox comboMidiNote;
 
-    juce::Label lblScStatus;
     juce::TextButton btnScListen { "MON" };
 
     // A/B slot compare, over the visualizer's top-right corner.
