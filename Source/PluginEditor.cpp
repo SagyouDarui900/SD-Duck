@@ -1,7 +1,5 @@
 #include "PluginEditor.h"
 #include <cmath>
-#include <iomanip>
-#include <sstream>
 
 // SD-Duck editor: 720x560, fixed aspect ratio, 164 px left sidebar
 // with SD-Duck honeycomb / trigger-trace decor, rotary knobs
@@ -121,11 +119,22 @@ void VisualizerComponent::rebuildBackgroundCache()
     g.setColour(theme.bgCanvas());
     g.fillRect(0, 0, w, h);
 
+    // All label geometry is in logical coordinates (the physical
+    // transform above only sharpens the rasterisation), scaled from
+    // the base visualizer size 556x172 so the labels grow with the
+    // window. w / 556 equals the editor's scaleX, which is what
+    // comboTimebase's placement uses.
+    const float sc = juce::jmin(static_cast<float>(w) / 556.0f,
+                                static_cast<float>(h) / 172.0f);
+    const float scaleX = static_cast<float>(w) / 556.0f;
+    const int labelW = juce::roundToInt(42.0f * sc);
+    const int labelH = juce::roundToInt(14.0f * sc);
+
     const float dbLevels[] = { 0.0f, -6.0f, -12.0f, -24.0f };
     if (lookAndFeel != nullptr)
-        g.setFont(lookAndFeel->monoFont(11.5f));
+        g.setFont(lookAndFeel->monoFont(11.5f * sc));
     else
-        g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
+        g.setFont(juce::FontOptions(11.5f * sc, juce::Font::bold));
 
     for (float db : dbLevels)
     {
@@ -137,17 +146,21 @@ void VisualizerComponent::rebuildBackgroundCache()
 
         g.setColour(theme.gridLabel());
         juce::String text = juce::String(static_cast<int>(db)) + " dB";
-        // -24dB は左下の comboTimebase (幅110px, x=8) と重ならないよう x=122 に配置
-        const int textX = (db <= -23.0f) ? 122 : 6;
+        // -24dB は左下の comboTimebase (幅110px, x=8、右端 118*scaleX)
+        // と重ならないよう x=122*scaleX に配置する
+        const int textX = (db <= -23.0f) ? juce::roundToInt(122.0f * scaleX)
+                                         : juce::roundToInt(6.0f * sc);
         if (db >= -0.5f)
         {
             // The 0 dB line sits on the top edge (y = 0), so the label goes
             // below the line; above it the glyphs clip at the frame edge.
-            g.drawText(text, textX, y + 2, 42, 14, juce::Justification::topLeft);
+            g.drawText(text, textX, y + juce::roundToInt(2.0f * sc), labelW, labelH,
+                       juce::Justification::topLeft);
         }
         else
         {
-            g.drawText(text, textX, std::max(0, y - 14), 42, 14, juce::Justification::bottomLeft);
+            g.drawText(text, textX, std::max(0, y - labelH), labelW, labelH,
+                       juce::Justification::bottomLeft);
         }
     }
 
@@ -261,14 +274,13 @@ void VisualizerComponent::updateFromFifo()
         peakHoldGrDb = std::min(0.0f, peakHoldGrDb + 0.4f);
     }
 
-    // 約1.0秒相当 (345パケット以上) でフリーズ休止
-    if (silenceFrames > 345)
-    {
-        isFrozen = true;
+    // 約1.0秒の無音でフリーズ休止。パケットは128サンプル単位のため、
+    // 閾値はサンプルレートから算出する（44.1kHzでは345パケット）。
+    const double sr = processor.getSampleRate();
+    const int silenceThreshold = static_cast<int>((sr > 0.0 ? sr : 44100.0) / 128.0);
+    if (silenceFrames > silenceThreshold)
         return;
-    }
 
-    isFrozen = false;
     if (hasNewData)
         repaint();
 }
@@ -354,15 +366,18 @@ void VisualizerComponent::paint(juce::Graphics& g)
             const float y0Post = std::max(p0.yPre, p0.yPost);
             const float y1Post = std::max(p1.yPre, p1.yPost);
 
-            juce::Path diffSegment;
-            diffSegment.startNewSubPath(p0.x, y0Post);
-            diffSegment.lineTo(p0.x, p0.yPre);
-            diffSegment.lineTo(p1.x, p1.yPre);
-            diffSegment.lineTo(p1.x, y1Post);
-            diffSegment.closeSubPath();
+            // Reuse one Path (member) across segments and frames:
+            // clear() keeps the allocated storage, so no per-segment
+            // heap allocation happens here.
+            diffSegmentPath.clear();
+            diffSegmentPath.startNewSubPath(p0.x, y0Post);
+            diffSegmentPath.lineTo(p0.x, p0.yPre);
+            diffSegmentPath.lineTo(p1.x, p1.yPre);
+            diffSegmentPath.lineTo(p1.x, y1Post);
+            diffSegmentPath.closeSubPath();
 
             g.setColour(getGrColor(segGrDb));
-            g.fillPath(diffSegment);
+            g.fillPath(diffSegmentPath);
         }
     }
 
@@ -584,6 +599,7 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
     setupKnob(knobHold,      SDDuckAudioProcessor::paramHold,      "HOLD",     msFormatter,  parseStandardUnitValue);
     setupKnob(knobRelease,   SDDuckAudioProcessor::paramRelease,   "RELEASE",  msFormatter,  parseStandardUnitValue);
     setupKnob(knobCurve,     SDDuckAudioProcessor::paramCurve,     "CURVE",    curveFormatter, parseStandardUnitValue);
+    knobCurve.slider.getProperties().set("bipolar", true); // CURVE is -1..+1, centre = 0
     setupKnob(knobThreshOrVel, SDDuckAudioProcessor::paramThreshold, "THRESHOLD", dbFormatter, parseStandardUnitValue);
     setupKnob(knobScHpf,     SDDuckAudioProcessor::paramScHpf,     "SC HPF",   hzFormatter,  parseFreqUnitValue);
     setupKnob(knobScLpf,     SDDuckAudioProcessor::paramScLpf,     "SC LPF",   hzFormatter,  parseFreqUnitValue);
@@ -649,6 +665,9 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
 SDDuckAudioProcessorEditor::~SDDuckAudioProcessorEditor()
 {
     stopTimer();
+    // Close any open async PopupMenu (A/B copy menu, host parameter
+    // menu) before the lookAndFeel it references is destroyed.
+    juce::PopupMenu::dismissAllActiveMenus();
     setLookAndFeel(nullptr);
 }
 
@@ -662,6 +681,10 @@ void SDDuckAudioProcessorEditor::setupKnob(LabeledKnob& knob, const juce::String
     knob.slider.setRotaryParameters(juce::MathConstants<float>::pi * 1.25f,
                                     juce::MathConstants<float>::pi * 2.75f, true);
     knob.slider.setComponentID(paramId);
+    // The editor receives the knob's mouse events (including the text
+    // box child) so right-click can open the host parameter menu in
+    // mouseUp(), same as SD-Tune.
+    knob.slider.addMouseListener(this, true);
     addAndMakeVisible(knob.slider);
 
     if (auto* param = audioProcessor.getAPVTS().getParameter(paramId))
@@ -814,6 +837,40 @@ void SDDuckAudioProcessorEditor::mouseDown(const juce::MouseEvent& event)
         showAbMenu();
 }
 
+void SDDuckAudioProcessorEditor::mouseUp(const juce::MouseEvent& event)
+{
+    // Right-click on a knob opens the host's parameter context menu
+    // (the editor is registered as a mouse listener on every knob
+    // slider; the slider itself suppresses the drag on popup clicks).
+    // Same pattern as SD-Tune, except clicks on the slider's text box
+    // label are skipped so the text box keeps its own right-click
+    // behaviour.
+    if (!event.mods.isPopupMenu() || event.eventComponent == nullptr)
+        return;
+    if (dynamic_cast<juce::Label*>(event.eventComponent) != nullptr)
+        return;
+
+    juce::String paramId = event.eventComponent->getComponentID();
+    if (paramId.isEmpty())
+    {
+        if (auto* parentSlider = event.eventComponent->findParentComponentOfClass<sdduck::RetroSlider>())
+            paramId = parentSlider->getComponentID();
+    }
+
+    if (paramId.isEmpty())
+        return;
+
+    if (auto* param = audioProcessor.getAPVTS().getParameter(paramId))
+    {
+        if (auto* hostCtx = getHostContext())
+        {
+            if (auto menu = hostCtx->getContextMenuForParameter(param))
+                menu->getEquivalentPopupMenu().showMenuAsync(
+                    juce::PopupMenu::Options().withParentComponent(this));
+        }
+    }
+}
+
 void SDDuckAudioProcessorEditor::showAbMenu()
 {
     juce::PopupMenu menu;
@@ -835,8 +892,11 @@ void SDDuckAudioProcessorEditor::timerCallback()
 
     // A/B slot display (kept in sync on preset apply, state load and clicks)
     const bool isSlotB = audioProcessor.isSlotBActive();
-    abBtn.setButtonText(isSlotB ? "B" : "A");
-    abBtn.setToggleState(isSlotB, juce::dontSendNotification);
+    if (abBtn.getToggleState() != isSlotB)
+    {
+        abBtn.setButtonText(isSlotB ? "B" : "A");
+        abBtn.setToggleState(isSlotB, juce::dontSendNotification);
+    }
 
     // APVTS と GUI コントロールの同期 (DAW オートメーション・プリセット切替対応)
     const int apvtsMode = static_cast<int>(*apvts.getRawParameterValue(SDDuckAudioProcessor::paramMode));
@@ -863,18 +923,23 @@ void SDDuckAudioProcessorEditor::timerCallback()
     if (comboMidiNote.getSelectedId() != apvtsMidiNoteId)
         comboMidiNote.setSelectedId(apvtsMidiNoteId, juce::dontSendNotification);
 
+    // Max GR readout: rebuild the text only when the displayed value
+    // (0.1 dB units) changes.
     const float maxGrDb = visualizer.getCurrentMaxGrDb();
-    std::ostringstream ss;
-    ss << "Max GR: ";
-    if (maxGrDb > -0.05f)
-        ss << " 0.0 dB";
-    else
-        ss << std::fixed << std::setprecision(1) << maxGrDb << " dB";
-    lblMaxGr.setText(ss.str(), juce::dontSendNotification);
+    const int maxGrTenths = (maxGrDb > -0.05f) ? 0
+                                               : static_cast<int>(std::round(maxGrDb * 10.0f));
+    if (maxGrTenths != lastMaxGrTenths)
+    {
+        lastMaxGrTenths = maxGrTenths;
+        lblMaxGr.setText(maxGrTenths == 0 ? juce::String("Max GR:  0.0 dB")
+                                          : "Max GR: " + juce::String(maxGrTenths * 0.1, 1) + " dB",
+                         juce::dontSendNotification);
+    }
 
     const int mode = apvtsMode;
     const bool scListen = *apvts.getRawParameterValue(SDDuckAudioProcessor::paramScListen) > 0.5f;
-    btnScListen.setToggleState(scListen, juce::dontSendNotification);
+    if (btnScListen.getToggleState() != scListen)
+        btnScListen.setToggleState(scListen, juce::dontSendNotification);
 
     juce::String scText;
     if (mode == 1) // Audioモード
@@ -883,31 +948,40 @@ void SDDuckAudioProcessorEditor::timerCallback()
         float scPeak = audioProcessor.getLastSidechainPeakDb();
         if (std::abs(scPeak) < 0.05f)
             scPeak = 0.0f; // suppress "-0.0 dB"
-        if (scActive)
-        {
-            std::ostringstream scSs;
-            scSs << "SC: ACTIVE (" << std::fixed << std::setprecision(1) << scPeak << " dB)";
-            scText = juce::String(scSs.str());
-        }
-        else
-        {
-            scText = "SC: NO SIGNAL";
-        }
+        scText = scActive ? "SC: ACTIVE (" + juce::String(scPeak, 1) + " dB)"
+                          : juce::String("SC: NO SIGNAL");
     }
     else
     {
         scText = "SC: READY";
     }
     if (scText != lastScText)
+    {
         lastScText = scText;
+        // The SC status line lives in the sidebar; repaint it at once
+        // instead of waiting for a MODE/DEPTH change or a visualizer
+        // repaint (which stops when the visualizer is frozen).
+        repaint(juce::Rectangle<int>(0, 0,
+                                     juce::roundToInt(164.0f * static_cast<float>(getWidth())
+                                                      / static_cast<float>(kBaseWidth)),
+                                     getHeight()));
+    }
 
     const int currentTarget = static_cast<int>(*apvts.getRawParameterValue(SDDuckAudioProcessor::paramChannelMode));
-    btnTargetChannel.setButtonText(currentTarget == 0 ? "Target: Stereo" : "Target: Mid Only");
+    if (currentTarget != lastTargetMode)
+    {
+        lastTargetMode = currentTarget;
+        btnTargetChannel.setButtonText(currentTarget == 0 ? "Target: Stereo" : "Target: Mid Only");
+    }
 
     const bool splitActive = *apvts.getRawParameterValue(SDDuckAudioProcessor::paramSplitEnabled) > 0.5f;
-    btnSplitToggle.setToggleState(splitActive, juce::dontSendNotification);
-    btnSplitToggle.setButtonText(splitActive ? "Split: ON" : "Split: OFF");
-    knobSplitFreq.slider.setEnabled(splitActive);
+    if (static_cast<int>(splitActive) != lastSplitShown)
+    {
+        lastSplitShown = static_cast<int>(splitActive);
+        btnSplitToggle.setToggleState(splitActive, juce::dontSendNotification);
+        btnSplitToggle.setButtonText(splitActive ? "Split: ON" : "Split: OFF");
+        knobSplitFreq.slider.setEnabled(splitActive);
+    }
 
     // Sidebar readout cache (MODE / DEPTH).
     const float depthNow = [&]() -> float
@@ -1301,6 +1375,7 @@ void SDDuckAudioProcessorEditor::resized()
                             visH - juce::roundToInt(26.0f * scaleY),
                             juce::roundToInt(110.0f * scaleX),
                             juce::roundToInt(20.0f * scaleY));
+    lblMaxGr.setFont(lookAndFeel.monoFont(juce::jmax(10.0f, 11.0f * scaleY)));
     lblMaxGr.setBounds(getWidth() - juce::roundToInt(130.0f * scaleX),
                        visH - juce::roundToInt(26.0f * scaleY),
                        juce::roundToInt(122.0f * scaleX),

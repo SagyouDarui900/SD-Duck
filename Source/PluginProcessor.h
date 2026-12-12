@@ -138,6 +138,29 @@ private:
     static double getRateMultiplier(int rateIndex);
 
     juce::AudioProcessorValueTreeState apvts;
+
+    // Cached parameter value pointers, resolved once in the
+    // constructor so processBlock() does not look parameters up by
+    // string ID every block.
+    std::atomic<float>* pMode = nullptr;
+    std::atomic<float>* pSyncRate = nullptr;
+    std::atomic<float>* pScDetect = nullptr;
+    std::atomic<float>* pThreshold = nullptr;
+    std::atomic<float>* pDepth = nullptr;
+    std::atomic<float>* pAttack = nullptr;
+    std::atomic<float>* pHold = nullptr;
+    std::atomic<float>* pRelease = nullptr;
+    std::atomic<float>* pCurve = nullptr;
+    std::atomic<float>* pSplitEnabled = nullptr;
+    std::atomic<float>* pSplitFreq = nullptr;
+    std::atomic<float>* pChannelMode = nullptr;
+    std::atomic<float>* pMidiNote = nullptr;
+    std::atomic<float>* pMidiVelSens = nullptr;
+    std::atomic<float>* pScHpf = nullptr;
+    std::atomic<float>* pScLpf = nullptr;
+    std::atomic<float>* pScListen = nullptr;
+    std::atomic<float>* pMix = nullptr;
+
     juce::ValueTree otherSlotState;
     bool slotBActive = false;
     DuckingEngine duckingEngine;

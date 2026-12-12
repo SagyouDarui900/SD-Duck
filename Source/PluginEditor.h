@@ -49,10 +49,15 @@ struct ThemeColors
 namespace sdduck
 {
 
-// Rotary knob. Double-click resets to the
-// parameter default (handled by Slider); Alt+Click / Shift+
-// Double-click opens the text box; right-click is left for the host
-// context menu (mouseDown returns early on popup clicks).
+// Rotary knob, same drag handling as SD-Tune. The value is tracked
+// incrementally (accumulatedNorm + per-event delta) instead of through
+// juce::Slider's drag-start mapping, so pressing or releasing Shift
+// mid-drag changes only the sensitivity of the following movement and
+// never makes the value jump. Double-click / Ctrl+Click reset to the
+// parameter default; Alt+Click / Shift+Double-click opens the text
+// box; right-click is left for the host context menu (mouseDown
+// returns early on popup clicks, the editor opens the menu in
+// mouseUp).
 class RetroSlider : public juce::Slider
 {
 public:
@@ -66,17 +71,37 @@ public:
         if (e.mods.isPopupMenu())
             return;
 
-        // Shift held at drag start: 10x finer drag (250 -> 2500 px per
-        // full range). JUCE's rotary drag maps mouse travel from the
-        // drag start, so the sensitivity must be set before the drag.
-        setMouseDragSensitivity(e.mods.isShiftDown() ? 2500 : 250);
+        if (e.mods.isCtrlDown() && isDoubleClickReturnEnabled())
+        {
+            startedDragging();
+            setValue(getDoubleClickReturnValue(), juce::sendNotificationSync);
+            stoppedDragging();
+            wasCtrlReset = true;
+            return;
+        }
+
+        wasCtrlReset = false;
+        accumulatedNorm = valueToProportionOfLength(getValue());
+        lastDragPos = e.position;
         juce::Slider::mouseDown(e);
     }
 
     void mouseDrag(const juce::MouseEvent& e) override
     {
-        setMouseDragSensitivity(e.mods.isShiftDown() ? 2500 : 250);
-        juce::Slider::mouseDrag(e);
+        if (!isEnabled() || e.mods.isPopupMenu() || e.mods.isAltDown() || e.mods.isCtrlDown())
+            return;
+
+        const float dx = e.position.x - lastDragPos.x;
+        const float dy = lastDragPos.y - e.position.y;
+        lastDragPos = e.position;
+
+        // Shift = 10x finer drag (250 -> 2500 px per full range), the
+        // same sensitivities as before; only the increment changes.
+        const double pixelsPerFullSweep = e.mods.isShiftDown() ? 2500.0 : 250.0;
+        const double deltaNorm = static_cast<double>(dx + dy) / pixelsPerFullSweep;
+        accumulatedNorm = juce::jlimit(0.0, 1.0, accumulatedNorm + deltaNorm);
+        setValue(snapValue(proportionOfLengthToValue(accumulatedNorm), notDragging),
+                 juce::sendNotificationSync);
     }
 
     void mouseDoubleClick(const juce::MouseEvent& e) override
@@ -87,16 +112,27 @@ public:
             return;
         }
         juce::Slider::mouseDoubleClick(e);
+        accumulatedNorm = valueToProportionOfLength(getValue());
     }
 
     void mouseUp(const juce::MouseEvent& e) override
     {
-        setMouseDragSensitivity(250);
         if (e.mods.isPopupMenu())
             return;
 
+        if (wasCtrlReset)
+        {
+            wasCtrlReset = false;
+            return;
+        }
+
         juce::Slider::mouseUp(e);
     }
+
+private:
+    juce::Point<float> lastDragPos {};
+    double accumulatedNorm = 0.0;
+    bool wasCtrlReset = false;
 };
 
 } // namespace sdduck
@@ -164,8 +200,11 @@ private:
     std::vector<PointCoord> coordsCache;
 
     int silenceFrames = 0;
-    bool isFrozen = false;
     double lastBpm = 120.0;
+
+    // Reused across segments and frames so paint() does not allocate a
+    // juce::Path per segment (see VisualizerComponent::paint).
+    juce::Path diffSegmentPath;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VisualizerComponent)
 };
@@ -192,6 +231,7 @@ private:
     void timerCallback() override;
     void updateModeDependencies();
     void mouseDown(const juce::MouseEvent& e) override;
+    void mouseUp(const juce::MouseEvent& e) override;
     void showAbMenu();
     void applyTheme();
     void setupKnob(LabeledKnob& knob, const juce::String& paramId, const juce::String& name,
@@ -266,6 +306,12 @@ private:
     int lastModeIdx = 0;
     float lastDepthVal = 80.0f;
     juce::String lastScText = "SC: READY";
+
+    // Timer change-detection caches: text is only rebuilt and set when
+    // the displayed value actually changes (see timerCallback()).
+    int lastMaxGrTenths = 0;   // Max GR in 0.1 dB units (0 = " 0.0 dB")
+    int lastTargetMode = -1;   // channel_mode shown on btnTargetChannel
+    int lastSplitShown = -1;   // split_enabled shown (-1 = not yet synced)
 
     // Set at the end of the constructor; resized() returns early until then.
     bool uiReady = false;

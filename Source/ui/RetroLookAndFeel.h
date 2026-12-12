@@ -188,12 +188,32 @@ public:
         const float dotR = std::min(r + 4.8f * unit, std::min(w, h) * 0.5f - 2.5f * unit);
         const float dotRad = 1.5f * unit;
 
+        // Bipolar knobs (property "bipolar", e.g. CURVE -1..+1) light
+        // the dots and the value arc from the centre angle instead of
+        // the left end, same as SD-Tune.
+        const bool isBipolar = static_cast<bool>(s.getProperties().getWithDefault("bipolar", false));
+        const float midAngle = 0.5f * (startAngle + endAngle);
+
         for (int i = 0; i < 9; ++i)
         {
-            const float da = startAngle + (endAngle - startAngle) * (i / 8.0f) - juce::MathConstants<float>::halfPi;
+            const float t = i / 8.0f;
+            const float da = startAngle + (endAngle - startAngle) * t - juce::MathConstants<float>::halfPi;
             const float dx = cx + std::cos(da) * dotR;
             const float dy = cy + std::sin(da) * dotR;
-            g.setColour(enabled && da <= (ang - juce::MathConstants<float>::halfPi + 0.01f) ? p.mainAccent : p.borderLine);
+
+            bool reached = false;
+            if (isBipolar)
+            {
+                const float lo = std::min(0.5f, sliderPos) - 0.01f;
+                const float hi = std::max(0.5f, sliderPos) + 0.01f;
+                reached = (t >= lo && t <= hi);
+            }
+            else
+            {
+                reached = da <= (ang - juce::MathConstants<float>::halfPi + 0.01f);
+            }
+
+            g.setColour(enabled && reached ? p.mainAccent : p.borderLine);
             g.fillEllipse(dx - dotRad, dy - dotRad, dotRad * 2.0f, dotRad * 2.0f);
         }
 
@@ -202,7 +222,17 @@ public:
         g.setColour(p.borderLine);
         g.strokePath(bgArc, juce::PathStrokeType(2.8f * unit, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
 
-        if (enabled && sliderPos > 0.005f)
+        if (isBipolar)
+        {
+            if (enabled && std::abs(sliderPos - 0.5f) > 0.005f)
+            {
+                valArc.addCentredArc(cx, cy, r, r, 0.0f,
+                                     std::min(midAngle, ang), std::max(midAngle, ang), true);
+                g.setColour(p.mainAccent);
+                g.strokePath(valArc, juce::PathStrokeType(2.8f * unit, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
+            }
+        }
+        else if (enabled && sliderPos > 0.005f)
         {
             valArc.addCentredArc(cx, cy, r, r, 0.0f, startAngle, ang, true);
             g.setColour(p.mainAccent);

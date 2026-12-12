@@ -33,6 +33,10 @@ public:
         constexpr float tau = 0.001f; // 1.0 ms
         smoothAlpha = std::exp(-samplePeriod / tau);
 
+        // curveLut のテーブル構築（16384 点の std::pow）をオーディオ
+        // スレッドの初回サンプル処理ではなくここで済ませる。
+        (void) curveLut(0.0f, 1.0f);
+
         reset();
     }
 

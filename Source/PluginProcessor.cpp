@@ -27,6 +27,24 @@ SDDuckAudioProcessor::SDDuckAudioProcessor()
         .withInput  ("Side Chain", juce::AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "Parameters", createParameterLayout())
 {
+    pMode         = apvts.getRawParameterValue(paramMode);
+    pSyncRate     = apvts.getRawParameterValue(paramSyncRate);
+    pScDetect     = apvts.getRawParameterValue(paramScDetect);
+    pThreshold    = apvts.getRawParameterValue(paramThreshold);
+    pDepth        = apvts.getRawParameterValue(paramDepth);
+    pAttack       = apvts.getRawParameterValue(paramAttack);
+    pHold         = apvts.getRawParameterValue(paramHold);
+    pRelease      = apvts.getRawParameterValue(paramRelease);
+    pCurve        = apvts.getRawParameterValue(paramCurve);
+    pSplitEnabled = apvts.getRawParameterValue(paramSplitEnabled);
+    pSplitFreq    = apvts.getRawParameterValue(paramSplitFreq);
+    pChannelMode  = apvts.getRawParameterValue(paramChannelMode);
+    pMidiNote     = apvts.getRawParameterValue(paramMidiNote);
+    pMidiVelSens  = apvts.getRawParameterValue(paramMidiVelSens);
+    pScHpf        = apvts.getRawParameterValue(paramScHpf);
+    pScLpf        = apvts.getRawParameterValue(paramScLpf);
+    pScListen     = apvts.getRawParameterValue(paramScListen);
+    pMix          = apvts.getRawParameterValue(paramMix);
 }
 
 SDDuckAudioProcessor::~SDDuckAudioProcessor() = default;
@@ -218,25 +236,25 @@ void SDDuckAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         }
     }
 
-    // パラメータ取得
-    const auto mode = static_cast<DuckingEngine::TriggerMode>(static_cast<int>(*apvts.getRawParameterValue(paramMode)));
-    const int syncRateIdx = static_cast<int>(*apvts.getRawParameterValue(paramSyncRate));
-    const auto scDetect = static_cast<DuckingEngine::DetectType>(static_cast<int>(*apvts.getRawParameterValue(paramScDetect)));
-    const float thresholdDb = *apvts.getRawParameterValue(paramThreshold);
-    const float depthNormalized = (*apvts.getRawParameterValue(paramDepth)) * 0.01f;
-    const float attackMs = *apvts.getRawParameterValue(paramAttack);
-    const float holdMs = *apvts.getRawParameterValue(paramHold);
-    const float releaseMs = *apvts.getRawParameterValue(paramRelease);
-    const float curve = *apvts.getRawParameterValue(paramCurve);
-    const bool splitEnabled = *apvts.getRawParameterValue(paramSplitEnabled) > 0.5f;
-    const float splitFreq = *apvts.getRawParameterValue(paramSplitFreq);
-    const int channelMode = static_cast<int>(*apvts.getRawParameterValue(paramChannelMode)); // 0: Stereo, 1: Mid Only
-    const int midiNoteParam = static_cast<int>(*apvts.getRawParameterValue(paramMidiNote));
-    const float midiVelSens = (*apvts.getRawParameterValue(paramMidiVelSens)) * 0.01f;
-    const float scHpf = *apvts.getRawParameterValue(paramScHpf);
-    const float scLpf = *apvts.getRawParameterValue(paramScLpf);
-    const bool scListen = *apvts.getRawParameterValue(paramScListen) > 0.5f;
-    const float mix = (*apvts.getRawParameterValue(paramMix)) * 0.01f;
+    // パラメータ取得（コンストラクタでキャッシュしたポインタから読む）
+    const auto mode = static_cast<DuckingEngine::TriggerMode>(static_cast<int>(pMode->load(std::memory_order_relaxed)));
+    const int syncRateIdx = static_cast<int>(pSyncRate->load(std::memory_order_relaxed));
+    const auto scDetect = static_cast<DuckingEngine::DetectType>(static_cast<int>(pScDetect->load(std::memory_order_relaxed)));
+    const float thresholdDb = pThreshold->load(std::memory_order_relaxed);
+    const float depthNormalized = pDepth->load(std::memory_order_relaxed) * 0.01f;
+    const float attackMs = pAttack->load(std::memory_order_relaxed);
+    const float holdMs = pHold->load(std::memory_order_relaxed);
+    const float releaseMs = pRelease->load(std::memory_order_relaxed);
+    const float curve = pCurve->load(std::memory_order_relaxed);
+    const bool splitEnabled = pSplitEnabled->load(std::memory_order_relaxed) > 0.5f;
+    const float splitFreq = pSplitFreq->load(std::memory_order_relaxed);
+    const int channelMode = static_cast<int>(pChannelMode->load(std::memory_order_relaxed)); // 0: Stereo, 1: Mid Only
+    const int midiNoteParam = static_cast<int>(pMidiNote->load(std::memory_order_relaxed));
+    const float midiVelSens = pMidiVelSens->load(std::memory_order_relaxed) * 0.01f;
+    const float scHpf = pScHpf->load(std::memory_order_relaxed);
+    const float scLpf = pScLpf->load(std::memory_order_relaxed);
+    const bool scListen = pScListen->load(std::memory_order_relaxed) > 0.5f;
+    const float mix = pMix->load(std::memory_order_relaxed) * 0.01f;
 
     // PlayHead タイムライン情報取得
     double bpm = 120.0;
@@ -526,7 +544,8 @@ void SDDuckAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
-    copyXmlToBinary(*xml, destData);
+    if (xml != nullptr)
+        copyXmlToBinary(*xml, destData);
 }
 
 void SDDuckAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
