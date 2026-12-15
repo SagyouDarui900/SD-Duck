@@ -40,6 +40,7 @@ target_sources(SD-Duck PRIVATE
     Source/PluginEditor.h
     Source/PluginEditor.cpp
     Source/ui/RetroLookAndFeel.h
+    Source/ui/SDCommonUI.h
     Source/DuckingEngine.h
     Source/CrossoverFilter.h
     Source/BiquadFilter.h

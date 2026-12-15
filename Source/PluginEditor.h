@@ -21,7 +21,7 @@
 // themeId in its state for old sessions, but the editor ignores it.
 struct ThemeColors
 {
-    sdduck::ColorPalette palette = sdduck::getPalette();
+    sd::ui::ThemePalette palette = sd::ui::kPalette;
 
     juce::Colour bgMain() const       { return palette.baseBg; }
     juce::Colour bgPanel() const      { return palette.baseBg; }
@@ -165,6 +165,11 @@ private:
     SDDuckAudioProcessor& processor;
     const sdduck::RetroLookAndFeel* lookAndFeel = nullptr;
     juce::Image backgroundCache;
+    // Display scale factor the background cache was rendered at. paint()
+    // compares it against the current factor and rebuilds the cache when
+    // only the display scale changed (e.g. the window moved to a monitor
+    // with a different scaling), which resized() alone does not catch.
+    float backgroundCacheScale = 0.0f;
     ThemeColors theme;
 
     // 波形描画履歴リングバッファ
@@ -279,17 +284,18 @@ private:
     juce::TextButton btnTargetChannel { "Target: Stereo" };
 
     // Cached SD-Duck decor paths, rebuilt in resized() only (see
-    // rebuildSidebarDecorPath / rebuildMainDecorPath). Line widths are
-    // quantised to 1.0 / 1.5 / 2.0 px (times the uniform scale):
+    // rebuildSidebarDecorPath / rebuildMainDecorPath). Line widths come
+    // from the shared hierarchy in SDCommonUI.h (kLineSub 1.4 /
+    // kLineMid 1.8 / kLineMain 2.2 px, times the uniform scale):
     //   sidebarFillDarkPath   - headerBandBg-filled honeycomb cells
     //   sidebarFillWhitePath  - textInverted fills (Zone A core, node centre)
     //   sidebarFillSubPath    - subDecor-filled honeycomb cell
-    //   sidebarStrokeWhitePath - 2.0 px textInverted main frame + main line
-    //   sidebarStrokeWhiteThinPath - 1.0 px textInverted aux lines + gussets
-    //   sidebarHexThickPath   - 2.0 px textInverted honeycomb cell outlines
-    //   sidebarNodePath       - 1.5 px textInverted control-node rings
-    //   sidebarStrokeSubPath  - 1.0 px subDecor trigger line + Zone A hexagon
-    //   mainDecorStrokePath   - Zone C gutter trace (1.0 px)
+    //   sidebarStrokeWhitePath - kLineMain textInverted main frame + main line
+    //   sidebarStrokeWhiteThinPath - kLineSub textInverted aux lines + gussets
+    //   sidebarHexThickPath   - kLineMain textInverted honeycomb cell outlines
+    //   sidebarNodePath       - kLineMid textInverted control-node rings
+    //   sidebarStrokeSubPath  - kLineSub subDecor trigger line + Zone A hexagon
+    //   mainDecorStrokePath   - Zone C gutter trace (kLineSub)
     //   mainDecorFillPath     - Zone C via dots (filled)
     juce::Path sidebarFillDarkPath;
     juce::Path sidebarFillWhitePath;
