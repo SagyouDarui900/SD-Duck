@@ -111,6 +111,15 @@ public:
     float getLastSidechainPeakDb() const noexcept { return lastScPeakDb.load(std::memory_order_relaxed); }
     bool getIsSidechainActive() const noexcept { return lastScActive.load(std::memory_order_relaxed); }
 
+    // テスト用: チャンク処理の上限と内部バッファの確保状態。
+    // 大きなブロックを処理しても内部バッファの大きさと確保先が
+    // 変わらないこと（再確保が起きないこと）の確認に使う。
+    int getPreparedBlockSize() const noexcept { return preparedBlockSize; }
+    const float* getFilteredScDataForTest() const noexcept { return filteredScBuffer.getReadPointer(0); }
+    int getFilteredScNumSamplesForTest() const noexcept { return filteredScBuffer.getNumSamples(); }
+    const float* getCrossoverLowDataForTest() const noexcept { return crossoverFilter.getLowBuffer().getReadPointer(0); }
+    int getCrossoverLowNumSamplesForTest() const noexcept { return crossoverFilter.getLowBuffer().getNumSamples(); }
+
     // Single fixed Light / Orange theme (no theme switching).
 
     // パラメータID定数
@@ -176,10 +185,19 @@ private:
     float currentPacketMinGain = 1.0f;
     float currentPacketScPeak = 0.0f;
 
-    juce::AudioBuffer<float> dryBuffer;
+    // チャンク処理の上限。prepareToPlay() で max(samplesPerBlock, 8192) を
+    // 記録し、processBlock() はこの長さ以下のチャンクに分けて処理する。
+    // 内部バッファはこの大きさで確保し、処理中は setSize しない。
+    int preparedBlockSize = 8192;
+    // prepareToPlay() で受け取ったサンプルレート。processBlock() の
+    // 係数計算と PPQ 進行はこの値を使う（getSampleRate() は
+    // setRateAndBufferSizeDetails 経由でないと設定されないため）。
+    double preparedSampleRate = 44100.0;
     juce::AudioBuffer<float> filteredScBuffer;
-    std::vector<float> sampleGains;
-    std::vector<float> sampleScAmps;
+
+    // Mix の平滑化（10 ms、線形）。オートメーション時のジッパーノイズを防ぐ。
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> mixSmooth;
+    bool mixSmoothPrepared = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SDDuckAudioProcessor)
 };

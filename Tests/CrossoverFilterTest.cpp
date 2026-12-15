@@ -1,6 +1,7 @@
 // SD-Duck CrossoverFilter tests (plain CHECK-macro executable + CTest).
 // Covers: LR4 sum flatness and band separation, Mid/Side round trip,
-// coefficient smoothing on frequency change, filter-state reset on Split enable.
+// coefficient smoothing on frequency change, filter-state reset on Split enable,
+// BiquadFilter double-precision accuracy at 192 kHz, chunk-offset split/combine.
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -206,6 +207,125 @@ void testResetOnEnable()
 
     std::cout << "  [OK] filter-state reset on Split enable\n";
 }
+
+void checkNearD(double actual, double expected, double tol, const char* what)
+{
+    if (std::abs(actual - expected) > tol)
+    {
+        std::cerr << "FAILED: " << what << " actual=" << actual
+                  << " expected=" << expected << " tol=" << tol << std::endl;
+        std::exit(1);
+    }
+}
+
+// Pole frequency from raw coefficients (same formula as BiquadFilter)
+double poleFreqFromCoeffs(double a1, double a2, double sampleRate)
+{
+    const double r = std::sqrt(a2);
+    const double cosTheta = std::clamp(-a1 / (2.0 * r), -1.0, 1.0);
+    return std::acos(cosTheta) * sampleRate / (2.0 * 3.14159265358979323846);
+}
+
+void testBiquadDoublePrecision()
+{
+    constexpr double sr = 192000.0;
+    const double sqrt2 = std::sqrt(2.0);
+
+    // Lowpass 30 Hz at 192 kHz: with float coefficients the pole frequency
+    // was 22.29 Hz (ideal 21.21 Hz) and the DC gain 0.951. Double
+    // coefficients and state must return both to the ideal values.
+    BiquadFilter lp;
+    lp.setLowPass(sr, 30.0);
+    checkNearD(lp.getPoleFrequencyHz(sr), 30.0 / sqrt2, 0.001, "LP 30Hz/192k pole frequency");
+    checkNearD(lp.getDcGain(), 1.0, 1e-6, "LP 30Hz/192k DC gain");
+
+    // The same coefficients quantized to float must be visibly off,
+    // which shows this test catches a float regression.
+    const double floatPole = poleFreqFromCoeffs(static_cast<float>(lp.getA1()),
+                                                static_cast<float>(lp.getA2()), sr);
+    CHECK(std::abs(floatPole - 30.0 / sqrt2) > 0.5);
+
+    // Highpass 20 Hz at 192 kHz (SC HPF lower limit): ideal pole 14.14 Hz,
+    // float coefficients gave 15.67 Hz.
+    BiquadFilter hp;
+    hp.setHighPass(sr, 20.0);
+    checkNearD(hp.getPoleFrequencyHz(sr), 20.0 / sqrt2, 0.001, "HP 20Hz/192k pole frequency");
+    checkNearD(hp.getDcGain(), 0.0, 1e-9, "HP 20Hz/192k DC gain");
+
+    // Steady-state DC through the 30 Hz lowpass settles at 1.0, not 0.951
+    lp.reset();
+    float y = 0.0f;
+    for (int i = 0; i < static_cast<int>(sr); ++i)
+        y = lp.process(1.0f);
+    checkNearD(y, 1.0, 1e-3, "LP 30Hz/192k DC steady state");
+
+    // Highpass blocks DC completely at 192 kHz (no drift or oscillation)
+    hp.reset();
+    for (int i = 0; i < static_cast<int>(sr); ++i)
+        y = hp.process(1.0f);
+    CHECK(std::abs(y) < 1e-4f);
+    CHECK(std::isfinite(y));
+
+    std::cout << "  [OK] Biquad double precision (30 Hz LP / 20 Hz HP at 192 kHz)\n";
+}
+
+void testSplitCombineWithOffset()
+{
+    // Chunk processing splits a sub-range of a larger input buffer.
+    // The result must match splitting the same samples as a standalone block.
+    CrossoverFilter xfA;
+    xfA.prepare(kSampleRate, kBlockSize);
+    xfA.setEnabled(true);
+    CrossoverFilter xfB;
+    xfB.prepare(kSampleRate, kBlockSize);
+    xfB.setEnabled(true);
+
+    juce::AudioBuffer<float> bigInput(2, kBlockSize * 2);
+    juce::AudioBuffer<float> chunkInput(2, kBlockSize);
+    for (int i = 0; i < kBlockSize * 2; ++i)
+    {
+        const float s = 0.5f * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * 200.0 * i / kSampleRate));
+        bigInput.setSample(0, i, s);
+        bigInput.setSample(1, i, -s);
+        if (i >= kBlockSize)
+        {
+            chunkInput.setSample(0, i - kBlockSize, s);
+            chunkInput.setSample(1, i - kBlockSize, -s);
+        }
+    }
+
+    // Prime both filters with the first half so their states match
+    xfA.split(bigInput, 0, kBlockSize);
+    xfB.split(bigInput, 0, kBlockSize);
+
+    xfA.split(bigInput, kBlockSize, kBlockSize);
+    xfB.split(chunkInput, kBlockSize);
+
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        for (int i = 0; i < kBlockSize; ++i)
+        {
+            CHECK(xfA.getLowBuffer().getSample(ch, i) == xfB.getLowBuffer().getSample(ch, i));
+            CHECK(xfA.getHighBuffer().getSample(ch, i) == xfB.getHighBuffer().getSample(ch, i));
+        }
+    }
+
+    // combine with offset writes only the target range
+    juce::AudioBuffer<float> output(2, kBlockSize * 2);
+    output.clear();
+    xfA.combine(output, kBlockSize, kBlockSize);
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        for (int i = 0; i < kBlockSize; ++i)
+        {
+            CHECK(output.getSample(ch, i) == 0.0f);
+            const float expected = xfA.getLowBuffer().getSample(ch, i) + xfA.getHighBuffer().getSample(ch, i);
+            CHECK(std::abs(output.getSample(ch, kBlockSize + i) - expected) < 1e-6f);
+        }
+    }
+
+    std::cout << "  [OK] split/combine with chunk offset\n";
+}
 } // namespace
 
 int main()
@@ -216,6 +336,8 @@ int main()
     testMidSideRoundTrip();
     testCoefficientSmoothing();
     testResetOnEnable();
+    testBiquadDoublePrecision();
+    testSplitCombineWithOffset();
 
     std::cout << "All CrossoverFilterTest checks PASSED.\n";
     return 0;

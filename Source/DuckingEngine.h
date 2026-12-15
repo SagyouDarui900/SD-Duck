@@ -119,8 +119,8 @@ public:
         }
     }
 
-    // SC HPF / LPF フィルタ係数更新。BiquadFilter は係数を plain float で
-    // 計算するため、JUCE の IIR::Coefficients::makeHighPass / makeLowPass の
+    // SC HPF / LPF フィルタ係数更新。BiquadFilter は係数と状態を double で
+    // 保持するため、JUCE の IIR::Coefficients::makeHighPass / makeLowPass の
     // ようなオーディオスレッドでのヒープ確保は起きない。変化したときだけ更新する。
     void updateSidechainFilters(float hpfHz, float lpfHz)
     {
@@ -166,6 +166,18 @@ public:
             activeDepth = customDepth;
     }
 
+    // ppqPos を周期長で割った余り（周期内位相、単位は拍、[0, cycle)）。
+    // ブロック先頭で 1 回だけ呼び、サンプルループ内では呼び出し側が
+    // 位相を加算と減算ラップで進める（サンプルごとの std::fmod を避ける）。
+    static double wrapPhaseInBeats(double ppqPos, double cycleLengthInBeats) noexcept
+    {
+        const double cycle = std::max(0.0625, cycleLengthInBeats);
+        double phaseInBeats = std::fmod(ppqPos, cycle);
+        if (phaseInBeats < 0.0)
+            phaseInBeats += cycle;
+        return phaseInBeats;
+    }
+
     // サンプル単位のゲイン計算（高効率・インライン化）
     float processSample(TriggerMode mode,
                         DetectType detectType,
@@ -185,25 +197,55 @@ public:
                         double rateBeats,
                         bool isPlaying)
     {
+        // Sync 用の周期内時刻を ppqPos から求めて共通処理へ渡す
+        const bool syncActive = isPlaying && bpm > 0.0;
+        double syncTimeInCycleSec = 0.0;
+        double cycleDurationSec = 0.0;
+        if (syncActive)
+        {
+            const double cycleLengthInBeats = std::max(0.0625, rateBeats);
+            const double secondsPerBeat = 60.0 / bpm;
+            cycleDurationSec = cycleLengthInBeats * secondsPerBeat;
+            syncTimeInCycleSec = wrapPhaseInBeats(ppqPos, cycleLengthInBeats) * secondsPerBeat;
+        }
+
+        return processSampleWithSyncTime(mode, detectType, depth,
+                                         attackSec, holdSec, releaseSec, curve,
+                                         scSample, thresholdLinear, hysteresisLinear, thresholdDb,
+                                         attCoeff, relCoeff,
+                                         syncTimeInCycleSec, cycleDurationSec, syncActive);
+    }
+
+    // Sync の周期内時刻（秒）を呼び出し側で進める版。
+    // syncTimeInCycleSec は現在の周期の先頭からの経過秒数、
+    // cycleDurationSec は周期の長さ（秒）、syncActive は再生中かつ BPM 有効。
+    float processSampleWithSyncTime(TriggerMode mode,
+                                    DetectType detectType,
+                                    float depth,
+                                    float attackSec,
+                                    float holdSec,
+                                    float releaseSec,
+                                    float curve,
+                                    float scSample,
+                                    float thresholdLinear,
+                                    float hysteresisLinear,
+                                    float thresholdDb,
+                                    float attCoeff,
+                                    float relCoeff,
+                                    double syncTimeInCycleSec,
+                                    double cycleDurationSec,
+                                    bool syncActive)
+    {
         if (mode == TriggerMode::Sync)
         {
-            if (!isPlaying || bpm <= 0.0)
+            if (!syncActive)
             {
                 // 再生停止時は目標ゲインを1.0にセットし、スムージング経由で約3〜5msで収束
                 targetGain = 1.0f;
             }
             else
             {
-                // ppqPos から現在の周期内位相 p in [0, 1) を算出
-                const double cycleLengthInBeats = std::max(0.0625, rateBeats);
-                double phaseInBeats = std::fmod(ppqPos, cycleLengthInBeats);
-                if (phaseInBeats < 0.0)
-                    phaseInBeats += cycleLengthInBeats;
-
-                const double phase = phaseInBeats / cycleLengthInBeats; // [0, 1)
-                const double secondsPerBeat = 60.0 / bpm;
-                const double cycleDurationSec = cycleLengthInBeats * secondsPerBeat;
-                const double t = phase * cycleDurationSec;
+                const double t = syncTimeInCycleSec;
 
                 activeDepth = depth;
                 // リリースを周期内に収める: Attack + Hold + Release が周期より長い場合、
@@ -323,7 +365,7 @@ private:
     float lastHpf = -1.0f;
     float lastLpf = -1.0f;
 
-    // SC フィルタは BiquadFilter（plain float 係数）で、オーディオスレッドでの
+    // SC フィルタは BiquadFilter（double 係数・状態）で、オーディオスレッドでの
     // ヒープ確保はない。チャンネルごとに 1 つずつ持つ。
     std::array<BiquadFilter, 2> scHpf;
     std::array<BiquadFilter, 2> scLpf;

@@ -64,6 +64,8 @@ target_link_libraries(SD-Duck PRIVATE
     juce::juce_dsp
     juce::juce_gui_basics
     juce::juce_gui_extra
+    PUBLIC
+        juce::juce_recommended_lto_flags
 )
 
 # ------------------------------------------------------------------------------
@@ -131,5 +133,17 @@ target_link_libraries(ProcessorTest
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
 )
+
+# Allocation counting for the no-reallocation test in ProcessorTest:
+# JUCE AudioBuffer allocates through malloc/realloc (HeapBlock), so on
+# GNU linkers wrap those symbols to count allocations during processBlock.
+# C++ operator new is counted separately in the test source. Other
+# platforms fall back to the operator-new count plus internal-buffer
+# pointer/size stability checks.
+if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_link_options(ProcessorTest PRIVATE
+        -Wl,--wrap,malloc -Wl,--wrap,calloc -Wl,--wrap,realloc)
+    target_compile_definitions(ProcessorTest PRIVATE SDUCK_WRAP_MALLOC_COUNT=1)
+endif()
 
 add_test(NAME ProcessorTest COMMAND ProcessorTest)

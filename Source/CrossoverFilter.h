@@ -59,11 +59,22 @@ public:
     // 入力バッファをLowとHighに分割する
     void split(const juce::AudioBuffer<float>& input, int numSamples)
     {
+        split(input, 0, numSamples);
+    }
+
+    // チャンク分割用: input の startSample から numSamples 分を分割する。
+    // lowBuffer / highBuffer は prepare() で確保した大きさのまま使い、
+    // ここでは setSize しない（オーディオスレッドでの再確保を避ける）。
+    // 呼び出し側は numSamples <= prepare 時のブロック長に制限すること。
+    void split(const juce::AudioBuffer<float>& input, int startSample, int numSamples)
+    {
         jassert(input.getNumChannels() >= 2);
+        jassert(numSamples >= 0 && numSamples <= lowBuffer.getNumSamples());
+        jassert(startSample >= 0 && startSample + numSamples <= input.getNumSamples());
 
         // 係数の平滑化（時定数 15 ms）: 目標周波数へ指数的に近づけ、
         // split_freq のオートメーションによる係数の急変（ジッパーノイズ）を抑える。
-        // 係数はこのブロックの先頭で 1 回だけ更新する。
+        // 係数はこのチャンクの先頭で 1 回だけ更新し、alpha はチャンク長から計算する。
         if (std::abs(targetFreq - currentFreq) > 0.05f)
         {
             const float blockSec = static_cast<float>(numSamples) / static_cast<float>(currentSampleRate);
@@ -74,14 +85,11 @@ public:
             updateCoefficients(currentFreq);
         }
 
-        lowBuffer.setSize(2, numSamples, false, false, true);
-        highBuffer.setSize(2, numSamples, false, false, true);
-
         // コピー
         for (int ch = 0; ch < 2; ++ch)
         {
-            lowBuffer.copyFrom(ch, 0, input, ch, 0, numSamples);
-            highBuffer.copyFrom(ch, 0, input, ch, 0, numSamples);
+            lowBuffer.copyFrom(ch, 0, input, ch, startSample, numSamples);
+            highBuffer.copyFrom(ch, 0, input, ch, startSample, numSamples);
         }
 
         // LR4 Lowpass = 2段の2次Butterworth Lowpass (Q = 1 / sqrt(2) ≈ 0.70710678)
@@ -101,16 +109,25 @@ public:
     }
 
     juce::AudioBuffer<float>& getLowBuffer() noexcept { return lowBuffer; }
+    const juce::AudioBuffer<float>& getLowBuffer() const noexcept { return lowBuffer; }
     const juce::AudioBuffer<float>& getHighBuffer() const noexcept { return highBuffer; }
 
     // Low（処理済み）とHigh（未処理原音）を再合成してoutputに書き込む
     void combine(juce::AudioBuffer<float>& output, int numSamples)
     {
+        combine(output, 0, numSamples);
+    }
+
+    // チャンク分割用: output の startSample から numSamples 分へ再合成する
+    void combine(juce::AudioBuffer<float>& output, int startSample, int numSamples)
+    {
         jassert(output.getNumChannels() >= 2);
+        jassert(numSamples >= 0 && numSamples <= lowBuffer.getNumSamples());
+        jassert(startSample >= 0 && startSample + numSamples <= output.getNumSamples());
         for (int ch = 0; ch < 2; ++ch)
         {
-            output.copyFrom(ch, 0, lowBuffer, ch, 0, numSamples);
-            output.addFrom(ch, 0, highBuffer, ch, 0, numSamples);
+            output.copyFrom(ch, startSample, lowBuffer, ch, 0, numSamples);
+            output.addFrom(ch, startSample, highBuffer, ch, 0, numSamples);
         }
     }
 
@@ -128,7 +145,7 @@ public:
     }
 
 private:
-    // 係数は BiquadFilter（plain float）で計算するため、オーディオスレッドでの
+    // 係数は BiquadFilter（double 係数・状態）で計算するため、オーディオスレッドでの
     // ヒープ確保はない。LP / HP の係数は 1 回だけ計算し、2 段 × 2 ch に配る。
     void updateCoefficients(float freqHz)
     {

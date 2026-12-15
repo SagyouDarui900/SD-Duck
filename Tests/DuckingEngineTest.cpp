@@ -409,6 +409,123 @@ void testApplyCurveLut()
 
     std::cout << "  [OK] applyCurve LUT matches std::pow (tol 0.002)\n";
 }
+
+void testSyncTimeEquivalence()
+{
+    // processSampleWithSyncTime (phase advanced by addition and subtraction
+    // wrap, as in PluginProcessor) must match processSample (std::fmod on
+    // the absolute ppq) across cycle boundaries, including negative ppq.
+    constexpr double bpm = 120.0;
+    constexpr double rateBeats = 0.25; // 1/16: 125 ms cycle
+    const double ppqAdvance = (bpm / 60.0) / kSampleRate;
+    const double secondsPerBeat = 60.0 / bpm;
+    const double cycleDurationSec = rateBeats * secondsPerBeat;
+
+    for (double ppqStart : { 0.0, 0.37, -0.99, 123.456 })
+    {
+        DuckingEngine engRef;
+        engRef.prepare(kSampleRate, 512);
+        DuckingEngine engNew;
+        engNew.prepare(kSampleRate, 512);
+
+        double ppq = ppqStart;
+        double phaseInBeats = DuckingEngine::wrapPhaseInBeats(ppqStart, rateBeats);
+        float maxDiff = 0.0f;
+
+        for (int i = 0; i < static_cast<int>(kSampleRate * 2.0); ++i) // 2 s = 16 cycles
+        {
+            const float gRef = engRef.processSample(DuckingEngine::TriggerMode::Sync, DuckingEngine::DetectType::OneShot,
+                                                    kDepth, 0.002f, kHoldSec, 0.15f, 0.3f,
+                                                    0.0f, kThresholdLinear, kHysteresisLinear, kThresholdDb,
+                                                    0.966f, 0.9993f, ppq, bpm, rateBeats, true);
+            const float gNew = engNew.processSampleWithSyncTime(DuckingEngine::TriggerMode::Sync, DuckingEngine::DetectType::OneShot,
+                                                                 kDepth, 0.002f, kHoldSec, 0.15f, 0.3f,
+                                                                 0.0f, kThresholdLinear, kHysteresisLinear, kThresholdDb,
+                                                                 0.966f, 0.9993f,
+                                                                 phaseInBeats * secondsPerBeat, cycleDurationSec, true);
+            maxDiff = std::max(maxDiff, std::abs(gRef - gNew));
+
+            ppq += ppqAdvance;
+            phaseInBeats += ppqAdvance;
+            if (phaseInBeats >= rateBeats)
+                phaseInBeats -= rateBeats;
+        }
+
+        if (maxDiff > 1e-3f)
+        {
+            std::cerr << "FAILED: sync time equivalence ppqStart=" << ppqStart
+                      << " maxDiff=" << maxDiff << std::endl;
+            std::exit(1);
+        }
+    }
+
+    std::cout << "  [OK] sync time equivalence (fmod vs phase wrap, incl. negative ppq)\n";
+}
+
+void testSidechainFilters192k()
+{
+    // SC HPF at its 20 Hz lower limit and 192 kHz: the double-precision
+    // biquad must block DC without drift and pass 100 Hz.
+    constexpr double sr = 192000.0;
+    DuckingEngine eng;
+    eng.prepare(sr, 512);
+    eng.updateSidechainFilters(20.0f, 20000.0f);
+
+    juce::AudioBuffer<float> buf(2, 512);
+
+    // DC input for 1 s: output decays to ~0 and stays finite
+    float lastOut = 1.0f;
+    for (int block = 0; block < 375; ++block)
+    {
+        for (int i = 0; i < 512; ++i)
+        {
+            buf.setSample(0, i, 1.0f);
+            buf.setSample(1, i, 1.0f);
+        }
+        eng.filterSidechainBuffer(buf, 512);
+        lastOut = buf.getSample(0, 511);
+        CHECK(std::isfinite(lastOut));
+    }
+    CHECK(std::abs(lastOut) < 1e-3f);
+
+    // 100 Hz passes the 20 Hz HPF; 5 Hz is strongly attenuated
+    auto measureRmsRatio = [&](float freqHz) {
+        eng.reset();
+        eng.updateSidechainFilters(20.0f, 20000.0f);
+        double sumSqOut = 0.0;
+        long count = 0;
+        double phase = 0.0;
+        const double phaseStep = 2.0 * 3.14159265358979323846 * freqHz / sr;
+        for (int block = 0; block < 375; ++block) // 1 s
+        {
+            for (int i = 0; i < 512; ++i)
+            {
+                const float s = 0.5f * static_cast<float>(std::sin(phase));
+                phase += phaseStep;
+                buf.setSample(0, i, s);
+                buf.setSample(1, i, s);
+            }
+            eng.filterSidechainBuffer(buf, 512);
+            if (block >= 188) // steady state only
+            {
+                for (int i = 0; i < 512; ++i)
+                {
+                    const float o = buf.getSample(0, i);
+                    CHECK(std::isfinite(o));
+                    sumSqOut += o * o;
+                    ++count;
+                }
+            }
+        }
+        const double inRms = 0.5 / std::sqrt(2.0);
+        return std::sqrt(sumSqOut / static_cast<double>(count)) / inRms;
+    };
+
+    CHECK(measureRmsRatio(100.0f) > 0.95);
+    CHECK(measureRmsRatio(5.0f) < 0.1);
+
+    std::cout << "  [OK] sidechain filters at 192 kHz (20 Hz HPF: DC blocked, 100 Hz passes)\n";
+}
 } // namespace
 
 int main()
@@ -422,6 +539,8 @@ int main()
     testOneShotRetriggerGuard();
     testSidechainFilters();
     testApplyCurveLut();
+    testSyncTimeEquivalence();
+    testSidechainFilters192k();
 
     std::cout << "All DuckingEngineTest checks PASSED.\n";
     return 0;
