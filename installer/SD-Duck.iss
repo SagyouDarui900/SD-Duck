@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.8"
+  #define MyAppVersion "0.4.9"
 #endif
 #ifndef Vst3SourceDir
   #define Vst3SourceDir "..\build\SD-Duck_artefacts\Release\VST3\SD-Duck.vst3"
