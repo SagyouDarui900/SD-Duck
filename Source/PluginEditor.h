@@ -150,6 +150,10 @@ public:
     void updateFromFifo();
     void setTimebaseIndex(int index);
     float getCurrentMaxGrDb() const noexcept { return peakHoldGrDb; }
+    // K6 (priority 23): true while the scope shows the envelope
+    // guide curve (silence / stopped). The editor timer watches the
+    // envelope parameters and repaints the guide when they change.
+    bool isGuideActive() const noexcept { return guideActive; }
     void setTheme(const ThemeColors& newTheme)
     {
         theme = newTheme;
@@ -161,6 +165,19 @@ private:
     void rebuildBackgroundCache();
     void rebuildCornerDecorPath();
     juce::Colour getGrColor(float grDb) const;
+
+    // K2 (priority 3): the plot area inside the scope frame. The
+    // bottom margin (30 px at scale 1) keeps the -24 dB grid line
+    // and its label clear of the frame and of the timebase combo /
+    // Max GR strip below; the top margin keeps the 0 dB line off
+    // the frame. Background cache and paint() share this geometry.
+    struct PlotArea
+    {
+        float top = 0.0f;
+        float bottom = 0.0f;
+        float height = 0.0f;
+    };
+    PlotArea getPlotArea() const;
 
     SDDuckAudioProcessor& processor;
     const sdduck::RetroLookAndFeel* lookAndFeel = nullptr;
@@ -207,9 +224,20 @@ private:
     int silenceFrames = 0;
     double lastBpm = 120.0;
 
-    // Reused across segments and frames so paint() does not allocate a
-    // juce::Path per segment (see VisualizerComponent::paint).
-    juce::Path diffSegmentPath;
+    // K6 (priority 23): guide-curve state. Starts active (the
+    // history is all zeros until audio arrives) and follows the
+    // silence detection in updateFromFifo().
+    bool guideActive = true;
+
+    // K4 (priority 8): batched drawing paths, reused across frames
+    // so paint() allocates nothing per segment. diffRunPath holds
+    // the difference quads of one colour run, grRunPath the GR
+    // polyline of one colour run, guidePath / guideDashedPath the
+    // K6 envelope guide and its dashed stroke outline.
+    juce::Path diffRunPath;
+    juce::Path grRunPath;
+    juce::Path guidePath;
+    juce::Path guideDashedPath;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VisualizerComponent)
 };
@@ -279,30 +307,34 @@ private:
     LabeledKnob knobCurve, knobThreshOrVel, knobScHpf, knobScLpf;
     LabeledKnob knobMix, knobSplitFreq;
 
-    // Split toggle and Target buttons (cells in the OUTPUT section)
-    juce::TextButton btnSplitToggle { "Split: OFF" };
-    juce::TextButton btnTargetChannel { "Target: Stereo" };
+    // Split toggle and Target buttons (cells in the OUTPUT section).
+    // K8 (priority 24): all-caps labels, like SYNC / MON.
+    juce::TextButton btnSplitToggle { "SPLIT: OFF" };
+    juce::TextButton btnTargetChannel { "TARGET: STEREO" };
 
     // Cached SD-Duck decor paths, rebuilt in resized() only (see
     // rebuildSidebarDecorPath / rebuildMainDecorPath). Line widths come
     // from the shared hierarchy in SDCommonUI.h (kLineSub 1.4 /
-    // kLineMid 1.8 / kLineMain 2.2 px, times the uniform scale):
-    //   sidebarFillDarkPath   - headerBandBg-filled honeycomb cells
-    //   sidebarFillWhitePath  - textInverted fills (Zone A core, node centre)
-    //   sidebarFillSubPath    - subDecor-filled honeycomb cell
+    // kLineMid 1.8 / kLineMain 2.2 px, times the uniform scale).
+    // D3 (priority 20): honeycomb cells use the white / subDecor
+    // gradation only (no headerBandBg fills):
+    //   sidebarFillWhitePath  - textInverted fills (honeycomb cells,
+    //                           Zone A core, node centre, via dots)
+    //   sidebarFillSubPath    - subDecor-filled accent honeycomb cells
     //   sidebarStrokeWhitePath - kLineMain textInverted main frame + main line
     //   sidebarStrokeWhiteThinPath - kLineSub textInverted aux lines + gussets
     //   sidebarHexThickPath   - kLineMain textInverted honeycomb cell outlines
+    //   sidebarHexInnerPath   - kLineSub mainAccent honeycomb inner frames
     //   sidebarNodePath       - kLineMid textInverted control-node rings
     //   sidebarStrokeSubPath  - kLineSub subDecor trigger line + Zone A hexagon
     //   mainDecorStrokePath   - Zone C gutter trace (kLineSub)
     //   mainDecorFillPath     - Zone C via dots (filled)
-    juce::Path sidebarFillDarkPath;
     juce::Path sidebarFillWhitePath;
     juce::Path sidebarFillSubPath;
     juce::Path sidebarStrokeWhitePath;
     juce::Path sidebarStrokeWhiteThinPath;
     juce::Path sidebarHexThickPath;
+    juce::Path sidebarHexInnerPath;
     juce::Path sidebarNodePath;
     juce::Path sidebarStrokeSubPath;
     juce::Path mainDecorStrokePath;
@@ -318,6 +350,16 @@ private:
     int lastMaxGrTenths = 0;   // Max GR in 0.1 dB units (0 = " 0.0 dB")
     int lastTargetMode = -1;   // channel_mode shown on btnTargetChannel
     int lastSplitShown = -1;   // split_enabled shown (-1 = not yet synced)
+
+    // K6 (priority 23): envelope parameters the guide curve was
+    // last drawn with; the timer repaints the visualizer when one
+    // changes while the guide is active, so the guide follows the
+    // knobs during silence. -1 / 999 = not yet recorded.
+    float lastGuideDepth = -1.0f;
+    float lastGuideAttack = -1.0f;
+    float lastGuideHold = -1.0f;
+    float lastGuideRelease = -1.0f;
+    float lastGuideCurve = 999.0f;
 
     // Set at the end of the constructor; resized() returns early until then.
     bool uiReady = false;
