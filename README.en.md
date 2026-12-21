@@ -141,7 +141,9 @@ ctest --test-dir build -C Release --output-on-failure
 - `DuckingEngineTest`: unit test for the envelope and ducking processing
 - `ProcessorTest`: integration test for the processor and state saving
 
-## Directory Structure
+## Notes on Specifications
+
+### Directory Structure
 
 ```text
 SD-Duck/
@@ -167,8 +169,13 @@ SD-Duck/
     └── ProcessorTest.cpp
 ```
 
+## Notes
+
+- This plugin was created with the support of generative AI. Support for environment-specific issues and feature requests may not be available. Pull requests for bug fixes are welcome.
+- The author is not responsible for any damage or problems arising from the use of this software.
+
 ## License
 
-- **Main source code**: [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html)
+- **Main source code**: [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html) (Copyright (c) 2026 🈂️行, see `LICENSE`)
 - **Embedded fonts** (`Audiowide`, `Share Tech Mono`): SIL Open Font License 1.1 (`Resources/Fonts/Audiowide-OFL.txt`, `Resources/Fonts/ShareTechMono-OFL.txt`)
 - **JUCE 8**: Follows the [JUCE licence terms](https://juce.com/juce-8-licence/)
