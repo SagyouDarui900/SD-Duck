@@ -1,5 +1,8 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <cmath>
+#include <utility>
+#include <vector>
 
 const juce::String SDDuckAudioProcessor::paramMode         = "mode";
 const juce::String SDDuckAudioProcessor::paramSyncRate     = "sync_rate";
@@ -19,6 +22,19 @@ const juce::String SDDuckAudioProcessor::paramScHpf        = "sc_hpf";
 const juce::String SDDuckAudioProcessor::paramScLpf        = "sc_lpf";
 const juce::String SDDuckAudioProcessor::paramScListen     = "sc_listen";
 const juce::String SDDuckAudioProcessor::paramMix          = "mix";
+const juce::String SDDuckAudioProcessor::paramLookahead    = "lookahead";
+const juce::String SDDuckAudioProcessor::paramSyncPhase    = "sync_phase";
+
+int SDDuckAudioProcessor::lookaheadSamplesFor(double sampleRate, int lookaheadIndex) noexcept
+{
+    if (sampleRate <= 0.0)
+        return 0;
+    if (lookaheadIndex == 1)
+        return static_cast<int>(std::llround(sampleRate * 2.0 / 1000.0));
+    if (lookaheadIndex == 2)
+        return static_cast<int>(std::llround(sampleRate * 5.0 / 1000.0));
+    return 0;
+}
 
 SDDuckAudioProcessor::SDDuckAudioProcessor()
     : AudioProcessor(BusesProperties()
@@ -45,9 +61,34 @@ SDDuckAudioProcessor::SDDuckAudioProcessor()
     pScLpf        = apvts.getRawParameterValue(paramScLpf);
     pScListen     = apvts.getRawParameterValue(paramScListen);
     pMix          = apvts.getRawParameterValue(paramMix);
+    pLookahead    = apvts.getRawParameterValue(paramLookahead);
+    pSyncPhase    = apvts.getRawParameterValue(paramSyncPhase);
+
+    // プリセット追跡: 全パラメータの変更を監視する (SD-Voice 方式)。
+    for (auto* p : apvts.processor.getParameters())
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p))
+            apvts.addParameterListener(ranged->getParameterID(), this);
 }
 
-SDDuckAudioProcessor::~SDDuckAudioProcessor() = default;
+SDDuckAudioProcessor::~SDDuckAudioProcessor()
+{
+    for (auto* p : apvts.processor.getParameters())
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p))
+            apvts.removeParameterListener(ranged->getParameterID(), this);
+}
+
+void SDDuckAudioProcessor::parameterChanged(const juce::String& parameterID, float)
+{
+    // Lookahead と SC Listen はプリセット外のため、編集しても
+    // 現在のプリセットを Custom 化しない。
+    if (parameterID == paramLookahead || parameterID == paramScListen)
+        return;
+
+    // 手動編集 (ノブ、オートメーション、ホスト) は状態を Custom
+    // にする。プリセット適用 / 状態復元中は抑制される。
+    if (suppressPresetWatch.load() == 0)
+        savedPresetIndex.store(-1);
+}
 
 juce::AudioProcessorValueTreeState::ParameterLayout SDDuckAudioProcessor::createParameterLayout()
 {
@@ -145,6 +186,20 @@ juce::AudioProcessorValueTreeState::ParameterLayout SDDuckAudioProcessor::create
         juce::ParameterID(paramMix, 1), "Mix",
         juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f));
 
+    // Lookahead: Off / 2 ms / 5 ms (Audio モードのみ有効、PDC 連動)。
+    // レイテンシが変わるためオートメーション対象外にする (SD-Voice
+    // の Deesser Lookahead と同じ扱い)。既定は Off。
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID(paramLookahead, 1), "Lookahead",
+        juce::StringArray { "Off", "2 ms", "5 ms" }, 0,
+        juce::AudioParameterChoiceAttributes().withAutomatable(false)));
+
+    // Sync Phase: -50.0 〜 +50.0 % (周期に対する割合)。Sync モードで
+    // エンベロープの開始位置をずらす。既定は 0 %。
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(paramSyncPhase, 1), "Sync Phase",
+        juce::NormalisableRange<float>(-50.0f, 50.0f, 0.1f), 0.0f));
+
     return { params.begin(), params.end() };
 }
 
@@ -182,6 +237,206 @@ bool SDDuckAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) co
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// ファクトリープリセット 12 種。載っていないパラメータは既定値に
+// 戻す。Lookahead と SC Listen はプリセットで上書きしない。
+// ---------------------------------------------------------------------------
+namespace
+{
+struct DuckPreset
+{
+    const char* name;
+    int mode; // 0 Sync, 1 Audio, 2 MIDI
+    int syncRate; // 0:1/1 1:1/2 2:1/4 3:1/8 4:1/16 5:1/4T 6:1/8D
+    int scDetect; // 0 Follow, 1 One-Shot
+    float thresholdDb;
+    float depthPct;
+    float attackMs;
+    float holdMs;
+    float releaseMs;
+    float curve;
+    bool splitEnabled;
+    float splitFreqHz;
+    int channelMode; // 0 Stereo, 1 Mid Only
+    int midiNote; // 0 Any, 1-128 Note 0-127
+    float midiVelSensPct;
+    float scHpfHz;
+    float scLpfHz;
+    float mixPct;
+};
+
+constexpr DuckPreset kDuckPresets[] = {
+    // 0 Default: 現行のパラメータ既定値そのもの。
+    { "Default",          0, 2, 1, -18.0f, 80.0f,   2.0f,  20.0f, 150.0f,  0.0f, false, 120.0f, 0, 0,   0.0f,   20.0f, 20000.0f, 100.0f },
+    // 1 Four-on-the-Floor: 4 つ打ち定番。深めに、少し長めに引く。
+    { "Four-on-the-Floor", 0, 2, 1, -18.0f, 85.0f,   1.0f,  30.0f, 180.0f,  0.2f, false, 120.0f, 0, 0,   0.0f,   20.0f, 20000.0f, 100.0f },
+    // 2 Short Kick: 短キック向け。短く切ってすぐ戻す。
+    { "Short Kick",        0, 2, 1, -18.0f, 90.0f,   1.0f,   5.0f,  80.0f,  0.0f, false, 120.0f, 0, 0,   0.0f,   20.0f, 20000.0f, 100.0f },
+    // 3 Slap Bass: スラップ向け。Audio/Follow でアタックに追従する。
+    { "Slap Bass",         1, 2, 0, -24.0f, 60.0f,   5.0f,  10.0f, 120.0f, -0.2f, false, 120.0f, 0, 0,   0.0f,   20.0f, 20000.0f, 100.0f },
+    // 4 Vocal Duck: ボーカル逃げ。浅めに、ゆっくり戻す。
+    { "Vocal Duck",        1, 2, 0, -24.0f, 40.0f,  10.0f,  50.0f, 300.0f,  0.3f, false, 120.0f, 0, 0,   0.0f,   20.0f, 20000.0f, 100.0f },
+    // 5 Bass Pump: ベースを強くポンピングさせる。
+    { "Bass Pump",         0, 2, 1, -18.0f, 100.0f,  1.0f,  30.0f, 200.0f,  0.0f, false, 120.0f, 0, 0,   0.0f,   20.0f, 20000.0f, 100.0f },
+    // 6 Pad Breathe: パッドをキックに合わせて呼吸させる。
+    { "Pad Breathe",       1, 2, 1, -30.0f, 70.0f,   5.0f, 100.0f, 400.0f,  0.0f, false, 120.0f, 0, 0,   0.0f,   20.0f, 20000.0f, 100.0f },
+    // 7 Kick & Bass Tight: 低域だけを 1/8 で締める。
+    { "Kick & Bass Tight", 0, 3, 1, -18.0f, 85.0f,   1.0f,  10.0f, 100.0f,  0.0f, true,  120.0f, 0, 0,   0.0f,   20.0f, 20000.0f, 100.0f },
+    // 8 Gentle Glue: 浅く、なだらかにかける。
+    { "Gentle Glue",       0, 2, 1, -18.0f, 30.0f,  10.0f,  40.0f, 250.0f,  0.5f, false, 120.0f, 0, 0,   0.0f,   20.0f, 20000.0f, 100.0f },
+    // 9 MIDI Trigger: MIDI ノートオンで駆動する。
+    { "MIDI Trigger",      2, 2, 1, -18.0f, 80.0f,   2.0f,  20.0f, 150.0f,  0.0f, false, 120.0f, 0, 0,   0.0f,   20.0f, 20000.0f, 100.0f },
+    // 10 YTPMV Fast: 16 分の速いダッキング。
+    { "YTPMV Fast",        0, 4, 1, -18.0f, 90.0f,   0.5f,   5.0f,  60.0f,  0.0f, false, 120.0f, 0, 0,   0.0f,   20.0f, 20000.0f, 100.0f },
+    // 11 Deep House: 低域だけを 1/4 で引く。
+    { "Deep House",        0, 2, 1, -18.0f, 75.0f,   3.0f,  25.0f, 180.0f,  0.0f, true,  120.0f, 0, 0,   0.0f,   20.0f, 20000.0f, 100.0f },
+};
+
+// 全パラメータを 1 回のジェスチャブロックで書き換える (SD-Voice
+// 方式)。変更のあるパラメータから beginChangeGesture を呼び、
+// 全値を書き、endChangeGesture を呼ぶ。ジェスチャをまとめる
+// ホスト (REAPER) ではプリセット適用が 1 回の Undo になる。
+// ジェスチャをまとめないホストでは複数段になる場合があるため、
+// REAPER での実機確認が必要。
+void applyParamsInOneGesture(juce::AudioProcessorValueTreeState& apvts,
+                             const std::vector<std::pair<juce::String, float>>& targets)
+{
+    std::vector<std::pair<juce::RangedAudioParameter*, float>> changed;
+    changed.reserve(targets.size());
+    for (const auto& kv : targets)
+    {
+        auto* p = apvts.getParameter(kv.first);
+        if (p == nullptr)
+            continue;
+        const float norm = juce::jlimit(0.0f, 1.0f, kv.second);
+        if (std::abs(p->getValue() - norm) <= 1e-7f)
+            continue;
+        changed.emplace_back(p, norm);
+    }
+    for (const auto& kv : changed)
+        kv.first->beginChangeGesture();
+    for (const auto& kv : changed)
+        kv.first->setValueNotifyingHost(kv.second);
+    for (const auto& kv : changed)
+        kv.first->endChangeGesture();
+}
+
+void setPlain(juce::AudioProcessorValueTreeState& apvts,
+              std::vector<std::pair<juce::String, float>>& targets,
+              const juce::String& id, float plain)
+{
+    if (auto* p = apvts.getParameter(id))
+    {
+        const float norm = p->convertTo0to1(plain);
+        for (auto& kv : targets)
+        {
+            if (kv.first == id)
+            {
+                kv.second = norm;
+                return;
+            }
+        }
+        targets.emplace_back(id, norm);
+    }
+}
+
+void setChoice(juce::AudioProcessorValueTreeState& apvts,
+               std::vector<std::pair<juce::String, float>>& targets,
+               const juce::String& id, int index)
+{
+    setPlain(apvts, targets, id, static_cast<float>(index));
+}
+
+void setBool(juce::AudioProcessorValueTreeState& apvts,
+             std::vector<std::pair<juce::String, float>>& targets,
+             const juce::String& id, bool v)
+{
+    setPlain(apvts, targets, id, v ? 1.0f : 0.0f);
+}
+} // namespace
+
+juce::String SDDuckAudioProcessor::getPresetName(int presetIndex)
+{
+    const int i = juce::jlimit(0, getNumPresets() - 1, presetIndex);
+    return juce::String(kDuckPresets[static_cast<size_t>(i)].name);
+}
+
+void SDDuckAudioProcessor::applyPreset(juce::AudioProcessorValueTreeState& apvts, int presetIndex)
+{
+    // まず全パラメータを既定値に戻し、プリセット値を上書きする。
+    // Lookahead / SC Listen / Sync Phase はプリセットで上書きしない
+    // (Lookahead はレイテンシ、SC Listen はモニター、Sync Phase は
+    // 周期に対する微調整のため、現在の値を保つ)。
+    std::vector<std::pair<juce::String, float>> targets;
+    targets.reserve(18);
+    for (auto* p : apvts.processor.getParameters())
+    {
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p))
+        {
+            const juce::String id = ranged->getParameterID();
+            if (id == SDDuckAudioProcessor::paramLookahead
+                || id == SDDuckAudioProcessor::paramScListen
+                || id == SDDuckAudioProcessor::paramSyncPhase)
+                continue;
+            targets.emplace_back(id, ranged->getDefaultValue());
+        }
+    }
+
+    const int i = juce::jlimit(0, getNumPresets() - 1, presetIndex);
+    const DuckPreset& preset = kDuckPresets[static_cast<size_t>(i)];
+    setChoice(apvts, targets, paramMode, preset.mode);
+    setChoice(apvts, targets, paramSyncRate, preset.syncRate);
+    setChoice(apvts, targets, paramScDetect, preset.scDetect);
+    setPlain(apvts, targets, paramThreshold, preset.thresholdDb);
+    setPlain(apvts, targets, paramDepth, preset.depthPct);
+    setPlain(apvts, targets, paramAttack, preset.attackMs);
+    setPlain(apvts, targets, paramHold, preset.holdMs);
+    setPlain(apvts, targets, paramRelease, preset.releaseMs);
+    setPlain(apvts, targets, paramCurve, preset.curve);
+    setBool(apvts, targets, paramSplitEnabled, preset.splitEnabled);
+    setPlain(apvts, targets, paramSplitFreq, preset.splitFreqHz);
+    setChoice(apvts, targets, paramChannelMode, preset.channelMode);
+    setPlain(apvts, targets, paramMidiNote, static_cast<float>(preset.midiNote));
+    setPlain(apvts, targets, paramMidiVelSens, preset.midiVelSensPct);
+    setPlain(apvts, targets, paramScHpf, preset.scHpfHz);
+    setPlain(apvts, targets, paramScLpf, preset.scLpfHz);
+    setPlain(apvts, targets, paramMix, preset.mixPct);
+
+    applyParamsInOneGesture(apvts, targets);
+}
+
+void SDDuckAudioProcessor::applyPresetByIndex(int presetIndex)
+{
+    const int i = juce::jlimit(0, getNumPresets() - 1, presetIndex);
+    suppressPresetWatch.fetch_add(1);
+    applyPreset(apvts, i);
+    savedPresetIndex.store(i);
+    suppressPresetWatch.fetch_sub(1);
+}
+
+int SDDuckAudioProcessor::getNumPrograms()
+{
+    return getNumPresets();
+}
+
+int SDDuckAudioProcessor::getCurrentProgram()
+{
+    const int idx = savedPresetIndex.load();
+    return idx < 0 ? 0 : idx;
+}
+
+void SDDuckAudioProcessor::setCurrentProgram(int index)
+{
+    if (index < 0 || index >= getNumPresets())
+        return;
+    applyPresetByIndex(index);
+}
+
+const juce::String SDDuckAudioProcessor::getProgramName(int index)
+{
+    return getPresetName(index);
+}
+
 void SDDuckAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     preparedBlockSize = std::max(samplesPerBlock, 8192);
@@ -191,6 +446,15 @@ void SDDuckAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     crossoverFilter.prepare(sampleRate, preparedBlockSize);
 
     filteredScBuffer.setSize(2, preparedBlockSize);
+
+    // 先読み遅延線は 5 ms 分 + 1 サンプルを確保する。Audio モードで
+    // 2 ms / 5 ms を選んだときに再確保が起きない。
+    mainDelayCapacity = lookaheadSamplesFor(preparedSampleRate, 2) + 1;
+    mainDelayBuffer.setSize(2, mainDelayCapacity);
+    mainDelayBuffer.clear();
+    mainDelayWritePos = 0;
+    reportedLatencySamples = 0;
+    setLatencySamples(0);
 
     // Mix 平滑化は現在のパラメータ値から始める（開始時のランプを出さない）
     mixSmooth.reset(sampleRate, 0.010);
@@ -210,6 +474,70 @@ void SDDuckAudioProcessor::releaseResources()
     duckingEngine.reset();
     crossoverFilter.reset();
     mixSmoothPrepared = false;
+    mainDelayWritePos = 0;
+}
+
+void SDDuckAudioProcessor::updateReportedLatency(int newDelaySamples)
+{
+    if (newDelaySamples == reportedLatencySamples)
+        return;
+    reportedLatencySamples = newDelaySamples;
+    setLatencySamples(newDelaySamples);
+    // 遅延段数が変わったら遅延線を空にする。古い音声が残ると、
+    // モード切替や Lookahead 切替の直後に古い音声が出てしまう。
+    mainDelayBuffer.clear();
+    mainDelayWritePos = 0;
+}
+
+void SDDuckAudioProcessor::resetAnalysisState() noexcept
+{
+    // バイパス時とバイパス解除時の解析状態リセット。ゲイン、
+    // エンベロープフォロワー、One-Shot タイマー、SC フィルタ状態、
+    // クロスオーバー状態、ビジュアライザを初期状態に戻す。
+    // 遅延線そのものはリセットしない (バイパス中も遅延を保ち、
+    // 解除後の時間整合を維持するため)。
+    duckingEngine.reset();
+    crossoverFilter.reset();
+    visualFifo.reset();
+    lastScPeakDb.store(-100.0f, std::memory_order_relaxed);
+    lastScActive.store(false, std::memory_order_relaxed);
+    sampleAccumulator = 0;
+    currentPacketPrePeak = 0.0f;
+    currentPacketPostPeak = 0.0f;
+    currentPacketMinGain = 1.0f;
+    currentPacketScPeak = 0.0f;
+    if (mixSmoothPrepared && pMix != nullptr)
+        mixSmooth.setCurrentAndTargetValue(pMix->load(std::memory_order_relaxed) * 0.01f);
+}
+
+void SDDuckAudioProcessor::delayMainInPlace(juce::AudioBuffer<float>& mainBus, int offset, int numSamples, int delaySamples)
+{
+    if (delaySamples <= 0 || mainDelayCapacity <= 0 || numSamples <= 0)
+        return;
+    if (mainDelayBuffer.getNumChannels() < 2 || mainDelayBuffer.getNumSamples() < mainDelayCapacity)
+        return;
+
+    const int cap = mainDelayCapacity;
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        auto* out = mainBus.getWritePointer(ch, offset);
+        auto* delay = mainDelayBuffer.getWritePointer(ch);
+        int writePos = mainDelayWritePos;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const int readPos = writePos - delaySamples + (writePos < delaySamples ? cap : 0);
+            const float delayed = delay[readPos];
+            delay[writePos] = out[i];
+            out[i] = delayed;
+            if (++writePos >= cap)
+                writePos = 0;
+        }
+        // 両チャンネルで同じ writePos を進める。2ch 目は 1ch 目と
+        // 同じ位置から始めるため、ここでは mainDelayWritePos を
+        // 更新しない。
+        if (ch == 1)
+            mainDelayWritePos = writePos;
+    }
 }
 
 void SDDuckAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
@@ -259,6 +587,16 @@ void SDDuckAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     const float scLpf = pScLpf->load(std::memory_order_relaxed);
     const bool scListen = pScListen->load(std::memory_order_relaxed) > 0.5f;
     const float mixTarget = pMix->load(std::memory_order_relaxed) * 0.01f;
+    const int lookaheadIdx = static_cast<int>(pLookahead->load(std::memory_order_relaxed));
+    const float syncPhasePct = pSyncPhase->load(std::memory_order_relaxed);
+
+    // 先読み遅延と PDC: Audio モードでのみ lookahead 分だけメインを
+    // 遅らせ、同じ段数をホストへ報告する。Sync / MIDI モードでは
+    // エンベロープが PPQ / MIDI 時刻に紐づくため遅延は 0。
+    // prepareToPlay 前 (遅延線未確保) も 0。
+    const int effectiveDelay = (mode == DuckingEngine::TriggerMode::Audio && mainDelayCapacity > 0)
+        ? std::min(lookaheadSamplesFor(preparedSampleRate, lookaheadIdx), mainDelayCapacity - 1) : 0;
+    updateReportedLatency(effectiveDelay);
 
     // PlayHead タイムライン情報取得
     double bpm = 120.0;
@@ -325,8 +663,10 @@ void SDDuckAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
 
     // Sync 位相はブロック先頭で 1 回だけ fmod し、サンプルループ内では
     // 加算と減算ラップで進める。位相と PPQ はブロック内の絶対位置で扱う。
+    // sync_phase は周期に対する割合で位相をずらす (+50% で半周期遅れる)。
     const double cycleLengthInBeats = std::max(0.0625, rateMultiplier);
-    double phaseInBeats = DuckingEngine::wrapPhaseInBeats(ppqPosition, cycleLengthInBeats);
+    const double phaseShiftBeats = (syncPhasePct * 0.01) * cycleLengthInBeats;
+    double phaseInBeats = DuckingEngine::wrapPhaseInBeats(ppqPosition + phaseShiftBeats, cycleLengthInBeats);
     const bool syncActive = isPlaying && bpm > 0.0;
     const double secondsPerBeat = syncActive ? (60.0 / bpm) : 0.0;
     const double cycleDurationSec = cycleLengthInBeats * secondsPerBeat;
@@ -340,6 +680,7 @@ void SDDuckAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         packet.prePeak = currentPacketPrePeak;
         packet.postPeak = currentPacketPostPeak;
         packet.minGain = currentPacketMinGain;
+        packet.scPeak = currentPacketScPeak;
 
         const float scDb = (currentPacketScPeak > 1e-5f) ? (20.0f * std::log10(currentPacketScPeak)) : -100.0f;
         const bool scActive = (currentPacketScPeak > 0.00003f); // 約 -90dB
@@ -436,6 +777,10 @@ void SDDuckAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         }
 
         // Split-Band 分割（平滑化の alpha はチャンク長から計算される）
+        // 先読み: Audio モードではここでメインを遅らせる。検出に
+        // 使う SC は遅らせないため、ゲインが SC より先に掛かる。
+        if (effectiveDelay > 0)
+            delayMainInPlace(mainBus, offset, chunk, effectiveDelay);
         if (splitEnabled)
             crossoverFilter.split(mainBus, offset, chunk);
 
@@ -533,6 +878,38 @@ void SDDuckAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     }
 }
 
+void SDDuckAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    // バイパス時は音声を素通しする。ただし次の 2 点が JUCE 既定と違う:
+    // 1. 解析状態をリセットする。バイパス中に duckingEngine.reset()
+    //    や visualFifo.reset() が呼ばれないと、解除後にゲインや
+    //    エンベロープフォロワー、One-Shot タイマーがバイパス直前の
+    //    古い値から再開してしまう。
+    // 2. Lookahead 有効時はバイパス信号も同じ段数だけ遅らせる。
+    //    ホストは報告済みレイテンシで補正するため、遅らせないと
+    //    バイパス中だけタイミングがずれる。
+    // ヒープ確保は行わない。
+    const int numSamples = buffer.getNumSamples();
+    if (numSamples > 0 && buffer.getNumChannels() >= 2)
+    {
+        const int lookaheadIdx = pLookahead != nullptr
+            ? static_cast<int>(pLookahead->load(std::memory_order_relaxed)) : 0;
+        const int modeIdx = pMode != nullptr
+            ? static_cast<int>(pMode->load(std::memory_order_relaxed)) : 0;
+        const int delay = (modeIdx == 1 && mainDelayCapacity > 0)
+            ? std::min(lookaheadSamplesFor(preparedSampleRate, lookaheadIdx), mainDelayCapacity - 1) : 0;
+        updateReportedLatency(delay);
+        if (delay > 0)
+        {
+            auto mainBus = getBusBuffer(buffer, false, 0);
+            if (mainBus.getNumChannels() >= 2)
+                delayMainInPlace(mainBus, 0, numSamples, delay);
+        }
+    }
+
+    resetAnalysisState();
+}
+
 void SDDuckAudioProcessor::toggleAB()
 {
     auto cur = apvts.copyState();
@@ -544,7 +921,13 @@ void SDDuckAudioProcessor::toggleAB()
     }
     auto next = otherSlotState.createCopy();
     otherSlotState = cur.createCopy();
+    suppressPresetWatch.fetch_add(1);
     apvts.replaceState(next);
+    suppressPresetWatch.fetch_sub(1);
+    // 交換後の状態は任意のスロット状態のため、プリセット追跡は
+    // Custom にする。replaceState 自体は従来どおりオートメーション
+    // 通知なし (エディタは valueTreeRedirected で再同期する)。
+    savedPresetIndex.store(-1);
     slotBActive = !slotBActive;
 }
 
@@ -560,7 +943,20 @@ juce::AudioProcessorEditor* SDDuckAudioProcessor::createEditor()
 
 void SDDuckAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
+    // 状態保存形式 schemaVersion 2 (SD-Voice 方式の流用)。v2 は
+    // A/B スロット (もう一方のスロットの状態と、現在どちらの
+    // スロットか) と現在のプリセット番号を APVTS 状態に載せる。
+    // v1 / プロパティなしの旧状態は A/B データを持たない。
     auto state = apvts.copyState();
+    state.setProperty("schemaVersion", 2, nullptr);
+    state.setProperty("slotBActive", slotBActive, nullptr);
+    state.setProperty("presetIndex", savedPresetIndex.load(), nullptr);
+    if (otherSlotState.isValid())
+    {
+        juce::ValueTree holder("ABSlotOther");
+        holder.addChild(otherSlotState.createCopy(), -1, nullptr);
+        state.addChild(holder, -1, nullptr);
+    }
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     if (xml != nullptr)
         copyXmlToBinary(*xml, destData);
@@ -574,12 +970,45 @@ void SDDuckAudioProcessor::setStateInformation(const void* data, int sizeInBytes
         // themeId / isLightTheme from old sessions are ignored (theme
         // selection was removed); they must not fail loading.
         auto tree = juce::ValueTree::fromXml(*xmlState);
-        apvts.replaceState(tree);
 
-        // A/B slot state belongs to the previous session; reset it so the
-        // A/B button cannot switch back to a stale state after loading.
-        otherSlotState = juce::ValueTree();
-        slotBActive = false;
+        // schemaVersion は v1 / 最古の状態にはなく、その場合は 1 と
+        // みなす。A/B データがない旧状態は、従来どおりスロットを
+        // リセットして読み込む (読み込み後に A/B ボタンで古い状態に
+        // 戻れないようにする)。
+        const int schemaVersion = static_cast<int>(tree.getProperty("schemaVersion", 1));
+        const bool restoredSlotB = static_cast<bool>(tree.getProperty("slotBActive", false));
+        const int presetIndex = static_cast<int>(tree.getProperty("presetIndex", -1));
+
+        juce::ValueTree restoredOther;
+        if (schemaVersion >= 2)
+        {
+            if (auto holder = tree.getChildWithName("ABSlotOther"); holder.isValid()
+                && holder.getNumChildren() > 0)
+                restoredOther = holder.getChild(0).createCopy();
+        }
+        if (auto holder = tree.getChildWithName("ABSlotOther"); holder.isValid())
+            tree.removeChild(holder, nullptr);
+        tree.removeProperty("schemaVersion", nullptr);
+        tree.removeProperty("slotBActive", nullptr);
+        tree.removeProperty("presetIndex", nullptr);
+
+        suppressPresetWatch.fetch_add(1);
+        apvts.replaceState(tree);
+        suppressPresetWatch.fetch_sub(1);
+
+        if (schemaVersion >= 2)
+        {
+            // もう一方のスロットが壊れた型の場合は未保存として扱う。
+            otherSlotState = (restoredOther.isValid() && restoredOther.hasType(apvts.state.getType()))
+                ? restoredOther : juce::ValueTree();
+            slotBActive = restoredSlotB;
+        }
+        else
+        {
+            otherSlotState = juce::ValueTree();
+            slotBActive = false;
+        }
+        savedPresetIndex.store(juce::jlimit(-1, getNumPresets() - 1, presetIndex));
     }
 }
 

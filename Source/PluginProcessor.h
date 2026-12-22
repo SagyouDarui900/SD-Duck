@@ -13,6 +13,7 @@ struct VisualPacket
     float prePeak = 0.0f;
     float postPeak = 0.0f;
     float minGain = 1.0f;
+    float scPeak = 0.0f; // フィルタ後サイドチェインの線形ピーク (Kick View 用)
     float scPeakDb = -100.0f;
     bool isSidechainActive = false;
     double ppqPosition = 0.0;
@@ -65,7 +66,8 @@ private:
     std::atomic<size_t> readIndex{0};
 };
 
-class SDDuckAudioProcessor : public juce::AudioProcessor
+class SDDuckAudioProcessor : public juce::AudioProcessor,
+                               private juce::AudioProcessorValueTreeState::Listener
 {
 public:
     SDDuckAudioProcessor();
@@ -78,6 +80,13 @@ public:
 
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
+    // バイパス時は JUCE 既定の素通しではなく、解析状態 (ゲイン、
+    // エンベロープフォロワー、One-Shot タイマー、ビジュアライザ)
+    // をリセットしてから素通しする。バイパス解除後に古い減衰が
+    // 残らない。Lookahead 有効時はバイパス信号も同じ遅延で出し、
+    // ホストの PDC との時間整合を保つ。
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
@@ -88,11 +97,22 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
 
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return {}; }
+    // ファクトリープリセット 12 種 (getNumPresets)。ホストの
+    // プログラムメニューから選ぶ。プリセット適用は全パラメータを
+    // 1 回のジェスチャブロックで書き換える (SD-Voice 方式) ため、
+    // 対応するホストでは 1 回の Undo になる。Lookahead と SC Listen
+    // はプリセットで上書きしない。
+    int getNumPrograms() override;
+    int getCurrentProgram() override;
+    void setCurrentProgram(int index) override;
+    const juce::String getProgramName(int index) override;
     void changeProgramName(int, const juce::String&) override {}
+
+    static int getNumPresets() noexcept { return 12; }
+    static juce::String getPresetName(int presetIndex);
+    static void applyPreset(juce::AudioProcessorValueTreeState& apvts, int presetIndex);
+    void applyPresetByIndex(int presetIndex);
+    int getSavedPresetIndex() const noexcept { return savedPresetIndex.load(std::memory_order_relaxed); }
 
     void getStateInformation(juce::MemoryBlock& destData) override;
     void setStateInformation(const void* data, int sizeInBytes) override;
@@ -141,12 +161,37 @@ public:
     static const juce::String paramScLpf;
     static const juce::String paramScListen;
     static const juce::String paramMix;
+    // Audio モード向け先読み (Off / 2 ms / 5 ms)。Audio モードでのみ
+    // 有効で、PDC に連動する。既定は Off (レイテンシ 0)。
+    static const juce::String paramLookahead;
+    // Sync モードの位相シフト。周期に対する割合 (-50〜+50 %) で
+    // エンベロープの開始位置をずらす。既定は 0 %。
+    static const juce::String paramSyncPhase;
+
+    // Lookahead 段数 (整数サンプル)。index 0 = Off, 1 = 2 ms, 2 = 5 ms。
+    static int lookaheadSamplesFor(double sampleRate, int lookaheadIndex) noexcept;
 
 private:
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     static double getRateMultiplier(int rateIndex);
+    void parameterChanged(const juce::String& parameterID, float newValue) override;
+
+    // メイン入力の先読み遅延 (Audio モードのみ)。delaySamples が 0
+    // のときは何もしない。リングバッファは prepareToPlay() で
+    // 5 ms 分 + 1 サンプルを確保し、処理中は再確保しない。
+    void delayMainInPlace(juce::AudioBuffer<float>& mainBus, int offset, int numSamples, int delaySamples);
+    // 報告レイテンシの更新。変わるときだけ setLatencySamples()
+    // を呼び、遅延線を空にする (古い音声が残らないようにする)。
+    void updateReportedLatency(int newDelaySamples);
+    void resetAnalysisState() noexcept;
 
     juce::AudioProcessorValueTreeState apvts;
+
+    // ファクトリープリセットの追跡 (SD-Voice 方式)。-1 = Custom
+    // (プリセット適用後に手動編集された状態)。Lookahead と SC Listen
+    // の編集は Custom 化しない (プリセット外のパラメータのため)。
+    std::atomic<int> savedPresetIndex { 0 };
+    std::atomic<int> suppressPresetWatch { 0 };
 
     // Cached parameter value pointers, resolved once in the
     // constructor so processBlock() does not look parameters up by
@@ -169,6 +214,8 @@ private:
     std::atomic<float>* pScLpf = nullptr;
     std::atomic<float>* pScListen = nullptr;
     std::atomic<float>* pMix = nullptr;
+    std::atomic<float>* pLookahead = nullptr;
+    std::atomic<float>* pSyncPhase = nullptr;
 
     juce::ValueTree otherSlotState;
     bool slotBActive = false;
@@ -198,6 +245,14 @@ private:
     // Mix の平滑化（10 ms、線形）。オートメーション時のジッパーノイズを防ぐ。
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> mixSmooth;
     bool mixSmoothPrepared = false;
+
+    // 先読み遅延線 (メイン 2ch)。容量は prepareToPlay() で
+    // 5 ms 分 + 1 サンプルに決まる。reportedLatencySamples は
+    // setLatencySamples() へ最後に渡した値。
+    juce::AudioBuffer<float> mainDelayBuffer;
+    int mainDelayWritePos = 0;
+    int mainDelayCapacity = 0;
+    int reportedLatencySamples = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SDDuckAudioProcessor)
 };

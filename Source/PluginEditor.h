@@ -195,6 +195,7 @@ private:
         float prePeak = 0.0f;
         float postPeak = 0.0f;
         float minGain = 1.0f;
+        float scPeak = 0.0f; // Kick View: フィルタ後 SC ピーク
     };
 
     std::vector<HistoryPoint> history;
@@ -217,6 +218,7 @@ private:
         float yPre = 0.0f;
         float yPost = 0.0f;
         float yGr = 0.0f;
+        float ySc = 0.0f; // Kick View: SC ピークの描画 Y
         float grDb = 0.0f;
     };
     std::vector<PointCoord> coordsCache;
@@ -293,6 +295,9 @@ private:
     juce::ComboBox comboSyncRate;
     juce::ComboBox comboScDetect;
     juce::ComboBox comboMidiNote;
+    // Lookahead 選択 (Audio モードでのみ表示。Detect コンボと
+    // モード行を半分ずつ使う)。
+    juce::ComboBox comboLookahead;
 
     juce::TextButton btnScListen { "MON" };
 

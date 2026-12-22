@@ -252,6 +252,7 @@ void VisualizerComponent::updateFromFifo()
         history[historyIndex].prePeak = packet.prePeak;
         history[historyIndex].postPeak = packet.postPeak;
         history[historyIndex].minGain = packet.minGain;
+        history[historyIndex].scPeak = packet.scPeak;
 
         minGainFound = std::min(minGainFound, packet.minGain);
 
@@ -357,6 +358,7 @@ void VisualizerComponent::paint(juce::Graphics& g)
     const PlotArea plot = getPlotArea();
 
     juce::Path postPath;
+    float maxScPeak = 0.0f; // Kick View: 表示範囲内の最大 SC ピーク
 
     for (int i = 0; i < pointsToShow; ++i)
     {
@@ -375,6 +377,10 @@ void VisualizerComponent::paint(juce::Graphics& g)
 
         const float postAmp = juce::jlimit(0.0f, 1.0f, pt.postPeak);
         coordsCache[i].yPost = plot.bottom - (postAmp * plot.height * 0.85f);
+
+        const float scAmp = juce::jlimit(0.0f, 1.0f, pt.scPeak);
+        coordsCache[i].ySc = plot.bottom - (scAmp * plot.height * 0.85f);
+        maxScPeak = std::max(maxScPeak, scAmp);
 
         if (i == 0)
         {
@@ -500,6 +506,24 @@ void VisualizerComponent::paint(juce::Graphics& g)
             grRunPath.lineTo(p1.x, p1.yGr);
         }
         flushGrRun();
+    }
+
+    // 5. Kick View: 外部サイドチェイン波形の重畳表示。フィルタ後 SC
+    // ピークを Post 波形と同じ振幅スケールで描く (SC が無音の
+    // 期間は描かない)。トリガーのタイミングが GR 曲線と並べて
+    // 見えるため、Audio モードでの食い違いを確認できる。
+    if (pointsToShow > 1 && maxScPeak > 0.001f)
+    {
+        juce::Path scPath;
+        for (int i = 0; i < pointsToShow; ++i)
+        {
+            if (i == 0)
+                scPath.startNewSubPath(coordsCache[i].x, coordsCache[i].ySc);
+            else
+                scPath.lineTo(coordsCache[i].x, coordsCache[i].ySc);
+        }
+        g.setColour(theme.statusWarn());
+        g.strokePath(scPath, sd::ui::strokeType(sd::ui::kLineSub, sc));
     }
 
     // K6 (priority 23): while silent / stopped, draw the ducking
@@ -713,6 +737,21 @@ SDDuckAudioProcessorEditor::SDDuckAudioProcessorEditor(SDDuckAudioProcessor& p)
     };
     addAndMakeVisible(comboMidiNote);
 
+    // Lookahead 選択 (Audio モードでのみ表示)。先読みはレイテンシ
+    // を変えるため、パラメータ自体がオートメーション対象外。
+    comboLookahead.addItemList({ "Lookahead: Off", "Lookahead: 2 ms", "Lookahead: 5 ms" }, 1);
+    comboLookahead.setSelectedId(static_cast<int>(*apvts.getRawParameterValue(SDDuckAudioProcessor::paramLookahead)) + 1, juce::dontSendNotification);
+    comboLookahead.onChange = [this]()
+    {
+        if (auto* param = audioProcessor.getAPVTS().getParameter(SDDuckAudioProcessor::paramLookahead))
+        {
+            param->beginChangeGesture();
+            param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(comboLookahead.getSelectedId() - 1)));
+            param->endChangeGesture();
+        }
+    };
+    addAndMakeVisible(comboLookahead);
+
     // A/B slot compare (same pattern as SD-EQ). The button sits over the
     // visualizer's top-right corner; the slot is swapped with no
     // automation notification (see SDDuckAudioProcessor::toggleAB).
@@ -920,7 +959,7 @@ void SDDuckAudioProcessorEditor::applyTheme()
     visualizer.setTheme(theme);
 
     sendLookAndFeelChange();
-    for (auto* box : { &comboSyncRate, &comboScDetect, &comboMidiNote, &comboTimebase })
+    for (auto* box : { &comboSyncRate, &comboScDetect, &comboMidiNote, &comboLookahead, &comboTimebase })
     {
         box->setColour(juce::ComboBox::textColourId, pal.textMain);
         box->setColour(juce::ComboBox::backgroundColourId, pal.baseBg);
@@ -942,6 +981,8 @@ void SDDuckAudioProcessorEditor::updateModeDependencies()
     comboSyncRate.setVisible(mode == 0);
     comboScDetect.setVisible(mode == 1);
     comboMidiNote.setVisible(mode == 2);
+    // Lookahead は Audio モードでのみ有効 (Sync / MIDI では遅延 0)。
+    comboLookahead.setVisible(mode == 1);
 
     // Threshold / Vel Sens は同じノブを共有する。モードが MIDI のときだけ
     // Vel Sens に結び直し、それ以外は Threshold に戻す。
@@ -1008,6 +1049,11 @@ void SDDuckAudioProcessorEditor::updateModeDependencies()
     btnSplitToggle.setToggleState(splitActive, juce::dontSendNotification);
     btnSplitToggle.setButtonText(splitActive ? "SPLIT: ON" : "SPLIT: OFF");
     knobSplitFreq.slider.setEnabled(splitActive);
+
+    // モードでコンボの配置が変わる (Audio では Detect と Lookahead
+    // がモード行を半分ずつ使う) ため、配置を更新する。構築中は
+    // uiReady が false のため resized() は早期復帰する。
+    resized();
 }
 
 void SDDuckAudioProcessorEditor::mouseDown(const juce::MouseEvent& event)
@@ -1104,6 +1150,10 @@ void SDDuckAudioProcessorEditor::timerCallback()
     const int apvtsMidiNoteId = static_cast<int>(*apvts.getRawParameterValue(SDDuckAudioProcessor::paramMidiNote)) + 1;
     if (comboMidiNote.getSelectedId() != apvtsMidiNoteId)
         comboMidiNote.setSelectedId(apvtsMidiNoteId, juce::dontSendNotification);
+
+    const int apvtsLookaheadId = static_cast<int>(*apvts.getRawParameterValue(SDDuckAudioProcessor::paramLookahead)) + 1;
+    if (comboLookahead.getSelectedId() != apvtsLookaheadId)
+        comboLookahead.setSelectedId(apvtsLookaheadId, juce::dontSendNotification);
 
     // Max GR readout: rebuild the text only when the displayed value
     // (0.1 dB units) changes.
@@ -1829,8 +1879,22 @@ void SDDuckAudioProcessorEditor::resized()
     const int monX = getWidth() - inset - monW;
     const int comboW = juce::jmax(0, monX - gap - modeComboX);
     comboSyncRate.setBounds(modeComboX, modeY, comboW, modeH);
-    comboScDetect.setBounds(modeComboX, modeY, comboW, modeH);
     comboMidiNote.setBounds(modeComboX, modeY, comboW, modeH);
+    // Audio モードでは Detect と Lookahead がモード行を半分ずつ
+    // 使う。それ以外では Lookahead は非表示のため、Detect と同じ
+    // 位置に置く (表示されないので重なり判定の対象外)。
+    const int curMode = static_cast<int>(*audioProcessor.getAPVTS().getRawParameterValue(SDDuckAudioProcessor::paramMode));
+    if (curMode == 1)
+    {
+        const int halfW = (comboW - gap) / 2;
+        comboScDetect.setBounds(modeComboX, modeY, halfW, modeH);
+        comboLookahead.setBounds(modeComboX + halfW + gap, modeY, comboW - halfW - gap, modeH);
+    }
+    else
+    {
+        comboScDetect.setBounds(modeComboX, modeY, comboW, modeH);
+        comboLookahead.setBounds(modeComboX, modeY, comboW, modeH);
+    }
     btnScListen.setBounds(monX, modeY, monW, modeH);
 
     // Three sections below the mode row.

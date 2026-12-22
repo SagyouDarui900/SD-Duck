@@ -7,7 +7,7 @@ A 64-bit VST3 ducking plug-in that supports three trigger methods: DAW playback 
 - **Format**: VST3 (64-bit)
 - **Supported OS**: Windows 10 / Windows 11 (x64)
 - **Framework**: JUCE 8 (C++20)
-- **Version**: 0.4.9
+- **Version**: 0.5.0
 - **License**: GNU General Public License v3.0 (GPLv3)
 
 ## Features
@@ -21,15 +21,22 @@ A 64-bit VST3 ducking plug-in that supports three trigger methods: DAW playback 
   - `Target` selects `Stereo` or `Mid Only` (only `M = 0.5(L + R)` is attenuated).
   - `Mix` blends the unprocessed dry signal (before filtering) with the processed signal.
 - **Zero latency and click prevention**
-  - No look-ahead processing is used, so the plug-in latency (PDC) is `0` samples.
+  - No look-ahead processing is used, so the plug-in latency (PDC) is `0` samples. In `Audio` mode, setting `Lookahead` to `2 ms` / `5 ms` delays the main input by that amount and reports the same number of samples as PDC to the host (at 48 kHz, `2 ms` = 96 samples and `5 ms` = 240 samples). In `Sync` / `MIDI` mode, lookahead does not apply and the latency is `0`.
   - A one-pole low-pass smoothing with a time constant of `1.0 ms` is applied to the calculated gain factor, which prevents click noise on steep attacks and period resets.
 - **Difference waveform visualizer and fixed-palette UI**
   - Draws the remaining post-duck waveform (Post-Duck) and the attenuated difference region in separate colors, and shows a gain reduction curve from `0 dB` to `-24 dB` with a peak-held `Max GR` value.
+  - Overlays the external sidechain waveform (Kick View). It draws the peak of the filtered sidechain on the same amplitude scale as the Post waveform, so the trigger timing can be compared with the GR curve side by side. It is not drawn while the sidechain is silent.
   - Shows the sidechain input receive state in real time (`SC: ACTIVE` / `SC: NO SIGNAL` / `SC: READY`).
   - When playback is stopped and silence (at or below `-80 dB`) continues for 1 second, display updates pause.
   - The UI uses a fixed Light / Orange palette: white background (`#FFFFFF`), sidebar (`#FF9800`), accent (`#FF8C00`). There is no theme switch. The display fonts are Audiowide and Share Tech Mono.
 - **A/B slot comparison**
   - The `A` / `B` button at the top right of the visualizer switches between two settings slots. Click switches the slot; right-click copies the current slot to the other slot. Slot switching does not send automation notifications to the host.
+  - The A/B slots and the current preset number are included in project saves. Older save data has no A/B information, so the slots are reset when it is loaded.
+- **12 factory presets**
+  - Select them from the host's program menu: `Default`, `Four-on-the-Floor`, `Short Kick`, `Slap Bass`, `Vocal Duck`, `Bass Pump`, `Pad Breathe`, `Kick & Bass Tight`, `Gentle Glue`, `MIDI Trigger`, `YTPMV Fast`, and `Deep House`. Applying a preset rewrites all parameters in one operation, so it is a single Undo step on hosts that support it (verification in REAPER is still needed).
+  - `Lookahead`, `SC Listen`, and `Sync Phase` are not overwritten by a preset. Editing a parameter by hand after applying a preset makes the state Custom.
+- **Analysis state reset on bypass**
+  - While bypassed, the audio passes through and the gain, envelope follower, One-Shot timer, and visualizer state are reset, so no stale attenuation from before the bypass remains after un-bypassing. While `Lookahead` is enabled, the bypassed signal is delayed by the same number of samples.
 
 ## Glossary
 
@@ -90,6 +97,8 @@ All parameters support DAW automation and project saving.
 | `sc_lpf` | SC LPF | `200.0 to 20000.0 Hz` | `20000.0 Hz` | Low-pass filter for sidechain detection (limited to HPF + 10 Hz or above) |
 | `sc_listen` | SC Listen | `Off` / `On` | `Off` | When enabled, outputs the sidechain signal for detection to the main output at 100% |
 | `mix` | Mix | `0.0 to 100.0 %` | `100.0 %` | Blend ratio of the dry signal and the processed (Wet) signal |
+| `lookahead` | Lookahead | `Off` / `2 ms` / `5 ms` | `Off` | Lookahead in `Audio` mode. Delays the main input and reports the same number of samples as PDC. Not automatable |
+| `sync_phase` | Sync Phase | `-50.0 to +50.0 %` | `0.0 %` | Phase shift in `Sync` mode. Shifts the envelope start position as a percentage of the period |
 
 ## Installation and Build
 
@@ -139,7 +148,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 - `CrossoverFilterTest`: unit test for the Linkwitz-Riley crossover
 - `DuckingEngineTest`: unit test for the envelope and ducking processing
-- `ProcessorTest`: integration test for the processor and state saving
+- `ProcessorTest`: integration test for the processor and state saving (including factory presets, analysis state reset on bypass, lookahead and PDC, A/B slot persistence, and sync phase shift)
 
 ## Notes on Specifications
 
@@ -148,7 +157,7 @@ ctest --test-dir build -C Release --output-on-failure
 ```text
 SD-Duck/
 ├── .github/workflows/
-│   └── build.yml            # Windows build, test, and release workflow
+│   └── build.yml            # Linux / Windows / ASan-UBSan build and test, pluginval validation, and release workflow
 ├── CMakeLists.txt
 ├── LICENSE
 ├── README.md                # Japanese
@@ -173,9 +182,13 @@ SD-Duck/
 
 - This plugin was created with the support of generative AI. Support for environment-specific issues and feature requests may not be available. Pull requests for bug fixes are welcome.
 - The author is not responsible for any damage or problems arising from the use of this software.
+- Behaviour changes in v0.5.0: factory presets increased from 0 to 12. The A/B slots, previously discarded on load, are now kept in project saves. The analysis state is reset while bypassed, so no stale attenuation remains after un-bypassing.
 
 ## License
 
 - **Main source code**: [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html) (Copyright (c) 2026 🈂️行, see `LICENSE`)
+- **VST3 binary built with JUCE 8**: JUCE 8 is available under either AGPLv3 or a commercial licence. A binary distributed under AGPLv3 is subject to the AGPLv3 terms. A change to a commercial licence is a future consideration.
 - **Embedded fonts** (`Audiowide`, `Share Tech Mono`): SIL Open Font License 1.1 (`Resources/Fonts/Audiowide-OFL.txt`, `Resources/Fonts/ShareTechMono-OFL.txt`)
 - **JUCE 8**: Follows the [JUCE licence terms](https://juce.com/juce-8-licence/)
+
+This section is not legal advice; it states the licence of the author's own code and the terms of the JUCE 8-linked binary separately as a wording clarification.

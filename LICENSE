@@ -672,3 +672,16 @@ may consider it more useful to permit linking proprietary applications with
 the library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.  But first, please read
 <https://www.gnu.org/licenses/why-not-lgpl.html>.
+
+==============================================================================
+SD-Duck license note (not part of the GPLv3 text above; a wording
+clarification, not legal advice):
+
+- The SD-Duck source code written for this project is licensed under
+  the GNU General Public License v3.0 above (Copyright (c) 2026 🈂️行).
+- The VST3 binary is built by linking JUCE 8. JUCE 8 is available
+  under either AGPLv3 or a commercial licence. A binary distributed
+  under AGPLv3 is subject to the AGPLv3 terms; a change to a
+  commercial licence is a future consideration. See README.md
+  ("ライセンス" / "License") for the same two-layer wording.
+==============================================================================
