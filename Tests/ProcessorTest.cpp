@@ -508,18 +508,25 @@ void testEditorPaints()
     // §3.4: the new header paint path must run at base and minimum
     // size without crashing (paint() is not exercised by the layout
     // test, which only resizes). Rendering to an Image needs no window.
+    // NOTE: the images use SoftwareImageType explicitly. The 4-arg
+    // juce::Image ctor uses NativeImageType, which on Windows creates
+    // a Direct2D-backed bitmap; in headless CI no Graphics write lands
+    // in its readable buffer (every pixel stays at the cleared black,
+    // including a red marker drawn directly with the Graphics), so the
+    // pixel check below fails even though paint() itself is correct.
+    // A software image keeps the rendering on the CPU on all platforms.
     SDDuckAudioProcessor proc;
     proc.prepareToPlay(kSampleRate, 512);
     auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc.createEditor());
     CHECK(editor != nullptr);
     {
-        juce::Image image(juce::Image::RGB, 800, 600, true);
+        juce::Image image(juce::Image::RGB, 800, 600, true, juce::SoftwareImageType());
         juce::Graphics g(image);
         editor->paint(g);
     }
     editor->setSize(600, 450);
     {
-        juce::Image image(juce::Image::RGB, 600, 450, true);
+        juce::Image image(juce::Image::RGB, 600, 450, true, juce::SoftwareImageType());
         juce::Graphics g(image);
         editor->paint(g);
     }
@@ -527,7 +534,7 @@ void testEditorPaints()
     // header, clear of the title/readouts/tag, must be that colour.
     // (630, 21) is between the SC box end (610) and the spec tag start
     // (660); the old (400, 21) was inside the DEPTH value box.
-    juce::Image image(juce::Image::RGB, 800, 600, true);
+    juce::Image image(juce::Image::RGB, 800, 600, true, juce::SoftwareImageType());
     juce::Graphics g(image);
     editor->setSize(800, 600);
     editor->paint(g);
