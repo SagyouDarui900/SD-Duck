@@ -454,6 +454,10 @@ void SDDuckAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     mainDelayBuffer.clear();
     mainDelayWritePos = 0;
     reportedLatencySamples = 0;
+    // prepareToPlay() で遅延を 0 に戻すとき、保留中の古いレイテンシも
+    // 消す。消さないと post 済みの AsyncUpdater メッセージが後で古い
+    // 値を setLatencySamples() してしまう (SD-Blast と同じ)。
+    pendingLatencySamples.store(-1, std::memory_order_release);
     setLatencySamples(0);
 
     // Mix 平滑化は現在のパラメータ値から始める（開始時のランプを出さない）
@@ -482,11 +486,28 @@ void SDDuckAudioProcessor::updateReportedLatency(int newDelaySamples)
     if (newDelaySamples == reportedLatencySamples)
         return;
     reportedLatencySamples = newDelaySamples;
-    setLatencySamples(newDelaySamples);
+    // setLatencySamples() はホスト側コールバックを発火させるため、
+    // オーディオスレッドから直接呼ぶと DAW によってはロックや
+    // グリッチ / クラッシュの原因になる。ここでは保留値への書き込み
+    // と triggerAsyncUpdate() だけを行い、実際の setLatencySamples()
+    // は handleAsyncUpdate() (メッセージスレッド) で行う (SD-Blast 方式)。
+    pendingLatencySamples.store(newDelaySamples, std::memory_order_release);
+    triggerAsyncUpdate();
     // 遅延段数が変わったら遅延線を空にする。古い音声が残ると、
     // モード切替や Lookahead 切替の直後に古い音声が出てしまう。
+    // 遅延線はオーディオスレッドの状態のため、ここで直接空にする。
     mainDelayBuffer.clear();
     mainDelayWritePos = 0;
+}
+
+void SDDuckAudioProcessor::handleAsyncUpdate()
+{
+    // メッセージスレッドのみ。保留中のレイテンシを 1 件だけ取り出し、
+    // あれば setLatencySamples() を呼ぶ。複数回の triggerAsyncUpdate()
+    // は coalesce されるため、常に最新の値だけが適用される。
+    const int lat = pendingLatencySamples.exchange(-1, std::memory_order_acq_rel);
+    if (lat >= 0)
+        setLatencySamples(lat);
 }
 
 void SDDuckAudioProcessor::resetAnalysisState() noexcept

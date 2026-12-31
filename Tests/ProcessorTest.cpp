@@ -440,8 +440,8 @@ juce::Slider* findSliderById(juce::Component& parent, const juce::String& id)
 
 void testEditorLayoutAndModeSwitch()
 {
-    // SD-Verb-style editor: 720x560 base, fixed aspect, up to 1440x1120.
-    const int sizes[2][2] = { { 720, 560 }, { 1440, 1120 } };
+    // Slim-header editor: 800x600 base, fixed aspect, up to 1600x1200.
+    const int sizes[3][2] = { { 800, 600 }, { 1600, 1200 }, { 600, 450 } };
 
     // Sync mode (default): Rate combo visible, Threshold knob disabled.
     {
@@ -449,9 +449,9 @@ void testEditorLayoutAndModeSwitch()
         proc.prepareToPlay(kSampleRate, 512);
         auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc.createEditor());
         CHECK(editor != nullptr);
-        CHECK(editor->getWidth() == 720 && editor->getHeight() == 560);
+        CHECK(editor->getWidth() == 800 && editor->getHeight() == 600);
 
-        for (int s = 0; s < 2; ++s)
+        for (int s = 0; s < 3; ++s)
             checkLayoutNoOverlap(*editor, sizes[s][0], sizes[s][1]);
 
         CHECK(findChildByText(*editor, "THRESHOLD") != nullptr);
@@ -469,7 +469,7 @@ void testEditorLayoutAndModeSwitch()
         setParam(proc, "mode", 1.0f); // Audio
         auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc.createEditor());
         CHECK(editor != nullptr);
-        for (int s = 0; s < 2; ++s)
+        for (int s = 0; s < 3; ++s)
             checkLayoutNoOverlap(*editor, sizes[s][0], sizes[s][1]);
 
         CHECK(findChildByText(*editor, "THRESHOLD") != nullptr);
@@ -489,7 +489,7 @@ void testEditorLayoutAndModeSwitch()
         setParam(proc, "mode", 2.0f); // MIDI
         auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc.createEditor());
         CHECK(editor != nullptr);
-        for (int s = 0; s < 2; ++s)
+        for (int s = 0; s < 3; ++s)
             checkLayoutNoOverlap(*editor, sizes[s][0], sizes[s][1]);
 
         CHECK(findChildByText(*editor, "VEL SENS") != nullptr);
@@ -500,7 +500,40 @@ void testEditorLayoutAndModeSwitch()
         editor.reset();
     }
 
-    std::cout << "  [OK] editor layout (720x560 / 1440x1120) and mode switch (Sync/Audio/MIDI)\n";
+    std::cout << "  [OK] editor layout (800x600 / 1600x1200 / 600x450) and mode switch (Sync/Audio/MIDI)\n";
+}
+
+void testEditorPaints()
+{
+    // §3.4: the new header paint path must run at base and minimum
+    // size without crashing (paint() is not exercised by the layout
+    // test, which only resizes). Rendering to an Image needs no window.
+    SDDuckAudioProcessor proc;
+    proc.prepareToPlay(kSampleRate, 512);
+    auto editor = std::unique_ptr<juce::AudioProcessorEditor>(proc.createEditor());
+    CHECK(editor != nullptr);
+    {
+        juce::Image image(juce::Image::RGB, 800, 600, true);
+        juce::Graphics g(image);
+        editor->paint(g);
+    }
+    editor->setSize(600, 450);
+    {
+        juce::Image image(juce::Image::RGB, 600, 450, true);
+        juce::Graphics g(image);
+        editor->paint(g);
+    }
+    // The header is orange (sidebarBg #FF9800): a pixel inside the
+    // header, clear of the title/readouts/tag, must be that colour.
+    // (630, 21) is between the SC box end (610) and the spec tag start
+    // (660); the old (400, 21) was inside the DEPTH value box.
+    juce::Image image(juce::Image::RGB, 800, 600, true);
+    juce::Graphics g(image);
+    editor->setSize(800, 600);
+    editor->paint(g);
+    CHECK(image.getPixelAt(630, 21) == juce::Colour(0xFFFF9800));
+
+    std::cout << "  [OK] editor paint (800x600 / 600x450) runs and the header is drawn\n";
 }
 
 void testEditorStateRestore()
@@ -1062,9 +1095,13 @@ void testLookahead()
     };
 
     // 5 ms at 48 kHz = 240 samples of reported latency.
+    // §3.1: setLatencySamples() is deferred to the message thread,
+    // so the latency must NOT change synchronously in processBlock().
     p->setValueNotifyingHost(p->convertTo0to1(2.0f));
     fill(0.0f, 0.0f);
     proc.processBlock(buffer, midi);
+    CHECK(proc.getLatencySamples() == 0); // still 0: deferred, not applied yet
+    proc.flushPendingAsyncUpdates();
     CHECK(proc.getLatencySamples() == 240);
 
     // Main step with no sidechain (gain 1.0): the output is the
@@ -1082,6 +1119,7 @@ void testLookahead()
     p->setValueNotifyingHost(p->convertTo0to1(1.0f));
     fill(0.0f, 0.0f);
     proc.processBlock(buffer, midi);
+    proc.flushPendingAsyncUpdates();
     CHECK(proc.getLatencySamples() == 96);
 
     // Latency scales with the sample rate: 5 ms at 96 kHz = 480.
@@ -1089,12 +1127,14 @@ void testLookahead()
     p->setValueNotifyingHost(p->convertTo0to1(2.0f));
     fill(0.0f, 0.0f);
     proc.processBlock(buffer, midi);
+    proc.flushPendingAsyncUpdates();
     CHECK(proc.getLatencySamples() == 480);
 
     // Off again: latency back to 0, no delay.
     p->setValueNotifyingHost(p->convertTo0to1(0.0f));
     fill(0.5f, 0.0f);
     proc.processBlock(buffer, midi);
+    proc.flushPendingAsyncUpdates();
     CHECK(proc.getLatencySamples() == 0);
     checkNear(buffer.getSample(0, 0), 0.5f, 0.01f, "lookahead Off passes through immediately");
 
@@ -1405,6 +1445,7 @@ int main(int argc, char** argv)
     testSyncPhaseShift();
     testKickViewPacket();
     testEditorLayoutAndModeSwitch();
+    testEditorPaints();
     testEditorStateRestore();
 
     std::cout << "All ProcessorTest checks PASSED.\n";

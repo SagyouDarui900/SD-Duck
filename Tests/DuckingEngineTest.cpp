@@ -528,6 +528,20 @@ void testSidechainFilters192k()
 }
 } // namespace
 
+void testCurveLutClamp()
+{
+    // §3.3: out-of-range direct calls must clamp instead of reading
+    // outside the 64x256 table. Clamped calls equal the boundary calls.
+    checkNear(DuckingEngine::curveLut(2.0f, 5.0f), DuckingEngine::curveLut(1.0f, 4.0f), 1e-6f, "curveLut high clamp");
+    checkNear(DuckingEngine::curveLut(-0.5f, 0.0f), DuckingEngine::curveLut(0.0f, 1.0f), 1e-6f, "curveLut low clamp");
+    checkNear(DuckingEngine::curveLut(0.5f, 9.0f), DuckingEngine::curveLut(0.5f, 4.0f), 1e-6f, "curveLut power clamp");
+    checkNear(DuckingEngine::curveLut(-2.0f, 2.0f), DuckingEngine::curveLut(0.0f, 2.0f), 1e-6f, "curveLut x clamp");
+    // In-range calls are unchanged: x^power at the grid points.
+    checkNear(DuckingEngine::curveLut(1.0f, 1.0f), 1.0f, 1e-4f, "curveLut(1,1)");
+    checkNear(DuckingEngine::curveLut(0.0f, 4.0f), 0.0f, 1e-4f, "curveLut(0,4)");
+    CHECK(std::isfinite(DuckingEngine::curveLut(100.0f, -100.0f)));
+}
+
 int main()
 {
     std::cout << "Running DuckingEngineTest...\n";
@@ -541,6 +555,7 @@ int main()
     testApplyCurveLut();
     testSyncTimeEquivalence();
     testSidechainFilters192k();
+    testCurveLutClamp();
 
     std::cout << "All DuckingEngineTest checks PASSED.\n";
     return 0;

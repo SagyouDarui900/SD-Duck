@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SD-Duck VERSION 0.5.0 LANGUAGES C CXX)
+project(SD-Duck VERSION 0.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -44,6 +44,7 @@ target_sources(SD-Duck PRIVATE
     Source/DuckingEngine.h
     Source/CrossoverFilter.h
     Source/BiquadFilter.h
+    Source/StrictParse.h
 )
 
 target_compile_definitions(SD-Duck PRIVATE
@@ -96,6 +97,7 @@ endfunction()
 
 sdduck_add_dsp_test(DuckingEngineTest Tests/DuckingEngineTest.cpp)
 sdduck_add_dsp_test(CrossoverFilterTest Tests/CrossoverFilterTest.cpp)
+sdduck_add_dsp_test(StrictParseTest Tests/StrictParseTest.cpp)
 
 # ------------------------------------------------------------------------------
 # Processor Test (full SDDuckAudioProcessor end-to-end verification)

@@ -271,8 +271,7 @@ private:
     void applyTheme();
     void setupKnob(LabeledKnob& knob, const juce::String& paramId, const juce::String& name,
                    std::function<juce::String(double)> textFormatter = nullptr,
-                   std::function<double(const juce::String&)> textParser = nullptr);
-    void rebuildSidebarDecorPath();
+                   std::function<double(const juce::String&, double)> textParser = nullptr);
     void rebuildMainDecorPath();
 
     SDDuckAudioProcessor& audioProcessor;
@@ -281,13 +280,13 @@ private:
     ThemeColors theme;
     sdduck::RetroLookAndFeel lookAndFeel;
 
-    // Visualizer (top-right, over the sidebar's right side)
+    // Visualizer (full width, below the slim header)
     VisualizerComponent visualizer;
     juce::ComboBox comboTimebase;
     juce::Label lblMaxGr;
 
     // Mode row (below the visualizer): mode tabs + mode combo + MON.
-    // The SC status text is shown in the sidebar only.
+    // The SC status text is shown in the header.
     juce::TextButton btnModeSync { "SYNC" };
     juce::TextButton btnModeAudio { "AUDIO" };
     juce::TextButton btnModeMidi { "MIDI" };
@@ -318,34 +317,15 @@ private:
     juce::TextButton btnTargetChannel { "TARGET: STEREO" };
 
     // Cached SD-Duck decor paths, rebuilt in resized() only (see
-    // rebuildSidebarDecorPath / rebuildMainDecorPath). Line widths come
-    // from the shared hierarchy in SDCommonUI.h (kLineSub 1.4 /
-    // kLineMid 1.8 / kLineMain 2.2 px, times the uniform scale).
-    // D3 (priority 20): honeycomb cells use the white / subDecor
-    // gradation only (no headerBandBg fills):
-    //   sidebarFillWhitePath  - textInverted fills (honeycomb cells,
-    //                           Zone A core, node centre, via dots)
-    //   sidebarFillSubPath    - subDecor-filled accent honeycomb cells
-    //   sidebarStrokeWhitePath - kLineMain textInverted main frame + main line
-    //   sidebarStrokeWhiteThinPath - kLineSub textInverted aux lines + gussets
-    //   sidebarHexThickPath   - kLineMain textInverted honeycomb cell outlines
-    //   sidebarHexInnerPath   - kLineSub mainAccent honeycomb inner frames
-    //   sidebarNodePath       - kLineMid textInverted control-node rings
-    //   sidebarStrokeSubPath  - kLineSub subDecor trigger line + Zone A hexagon
+    // rebuildMainDecorPath). Line widths come from the shared
+    // hierarchy in SDCommonUI.h (kLineSub 1.4 / kLineMid 1.8 /
+    // kLineMain 2.2 px, times the uniform scale).
     //   mainDecorStrokePath   - Zone C gutter trace (kLineSub)
     //   mainDecorFillPath     - Zone C via dots (filled)
-    juce::Path sidebarFillWhitePath;
-    juce::Path sidebarFillSubPath;
-    juce::Path sidebarStrokeWhitePath;
-    juce::Path sidebarStrokeWhiteThinPath;
-    juce::Path sidebarHexThickPath;
-    juce::Path sidebarHexInnerPath;
-    juce::Path sidebarNodePath;
-    juce::Path sidebarStrokeSubPath;
     juce::Path mainDecorStrokePath;
     juce::Path mainDecorFillPath;
 
-    // Sidebar readout cache (updated by the timer, drawn by paint()).
+    // Header readout cache (updated by the timer, drawn by paint()).
     int lastModeIdx = 0;
     float lastDepthVal = 80.0f;
     juce::String lastScText = "SC: READY";

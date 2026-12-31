@@ -67,7 +67,8 @@ private:
 };
 
 class SDDuckAudioProcessor : public juce::AudioProcessor,
-                               private juce::AudioProcessorValueTreeState::Listener
+                               private juce::AudioProcessorValueTreeState::Listener,
+                               private juce::AsyncUpdater
 {
 public:
     SDDuckAudioProcessor();
@@ -135,6 +136,9 @@ public:
     // 大きなブロックを処理しても内部バッファの大きさと確保先が
     // 変わらないこと（再確保が起きないこと）の確認に使う。
     int getPreparedBlockSize() const noexcept { return preparedBlockSize; }
+    // Flushes any pending AsyncUpdater work (used by tests to verify
+    // deferred setLatencySamples() updates deterministically).
+    void flushPendingAsyncUpdates() { handleUpdateNowIfNeeded(); }
     const float* getFilteredScDataForTest() const noexcept { return filteredScBuffer.getReadPointer(0); }
     int getFilteredScNumSamplesForTest() const noexcept { return filteredScBuffer.getNumSamples(); }
     const float* getCrossoverLowDataForTest() const noexcept { return crossoverFilter.getLowBuffer().getReadPointer(0); }
@@ -180,9 +184,15 @@ private:
     // のときは何もしない。リングバッファは prepareToPlay() で
     // 5 ms 分 + 1 サンプルを確保し、処理中は再確保しない。
     void delayMainInPlace(juce::AudioBuffer<float>& mainBus, int offset, int numSamples, int delaySamples);
-    // 報告レイテンシの更新。変わるときだけ setLatencySamples()
-    // を呼び、遅延線を空にする (古い音声が残らないようにする)。
+    // 報告レイテンシの更新。変わるときだけ保留値へ書き込み、
+    // triggerAsyncUpdate() を呼び、遅延線を空にする (古い音声が
+    // 残らないようにする)。
+    // setLatencySamples() はホストへ通知するためオーディオスレッド
+    // から直接呼んではならず、ここでは保留値への書き込みと
+    // triggerAsyncUpdate() だけを行い、実際の呼び出しは
+    // handleAsyncUpdate() (メッセージスレッド) で行う (SD-Blast 方式)。
     void updateReportedLatency(int newDelaySamples);
+    void handleAsyncUpdate() override;
     void resetAnalysisState() noexcept;
 
     juce::AudioProcessorValueTreeState apvts;
@@ -248,11 +258,14 @@ private:
 
     // 先読み遅延線 (メイン 2ch)。容量は prepareToPlay() で
     // 5 ms 分 + 1 サンプルに決まる。reportedLatencySamples は
-    // setLatencySamples() へ最後に渡した値。
+    // 最後に要求した値 (実際の setLatencySamples() はメッセージ
+    // スレッドで遅れて行われる)。pendingLatencySamples は
+    // オーディオスレッドからメッセージスレッドへ渡す保留値 (-1 = 保留なし)。
     juce::AudioBuffer<float> mainDelayBuffer;
     int mainDelayWritePos = 0;
     int mainDelayCapacity = 0;
     int reportedLatencySamples = 0;
+    std::atomic<int> pendingLatencySamples { -1 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SDDuckAudioProcessor)
 };

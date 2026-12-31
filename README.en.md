@@ -7,7 +7,7 @@ A 64-bit VST3 ducking plug-in that supports three trigger methods: DAW playback 
 - **Format**: VST3 (64-bit)
 - **Supported OS**: Windows 10 / Windows 11 (x64)
 - **Framework**: JUCE 8 (C++20)
-- **Version**: 0.5.0
+- **Version**: 0.6.0
 - **License**: GNU General Public License v3.0 (GPLv3)
 
 ## Features
@@ -183,6 +183,7 @@ SD-Duck/
 - This plugin was created with the support of generative AI. Support for environment-specific issues and feature requests may not be available. Pull requests for bug fixes are welcome.
 - The author is not responsible for any damage or problems arising from the use of this software.
 - Behaviour changes in v0.5.0: factory presets increased from 0 to 12. The A/B slots, previously discarded on load, are now kept in project saves. The analysis state is reset while bypassed, so no stale attenuation remains after un-bypassing.
+- Behaviour changes in v0.6.0: the sidebar was removed and the window size changed to 800x600. Latency reporting moved to the message thread. Frequency text input now treats a unitless value as Hz, and invalid input keeps the current value. Curve values are clamped to prevent out-of-range access.
 
 ## License
 

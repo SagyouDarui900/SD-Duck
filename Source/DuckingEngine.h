@@ -77,6 +77,12 @@ public:
             return t;
         }();
 
+        // 範囲外の直接呼び出しでも範囲外アクセスにならないよう、
+        // ここで x と power をクランプする (通常経路の applyCurve() は
+        // 呼び出し前にクランプ済みのため、動作は変わらない)。
+        x = std::clamp(x, 0.0f, 1.0f);
+        power = std::clamp(power, 1.0f, 4.0f);
+
         const float pPos = (power - 1.0f) / 3.0f * 63.0f;
         const int p0 = static_cast<int>(pPos);
         const int p1 = std::min(63, p0 + 1);
